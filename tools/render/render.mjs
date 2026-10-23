@@ -1,0 +1,324 @@
+// Renders every Catscape watch face bitmap from the game's own drawing code.
+//
+// reference/index.html + reference/game.js are a verbatim copy of alexsiri7/catscape (commit in
+// DECISIONS.md). The page is loaded in headless Chromium with the game's test-hook flag set, so the
+// game parses all its sprites and functions but never starts its loop. game.js is served with two
+// harness-only edits (see patchGame below): `cvs` becomes `let`, and one line before the test hook
+// hands the drawing functions to this script. Nothing is redrawn by hand: Lyra, the bird, the night
+// sky, the rooftops, the "mew" bubble and the thought bubble are the game's drawSprite / CAT / BIRD* /
+// drawNightSky / drawRooftops / drawCat / drawThought, drawn at 1x into the game's own 320x192 `lo`
+// canvas and scaled up by an integer factor with smoothing off, exactly as the game's render() does.
+//
+// Output:
+//   watchface/src/main/res/drawable-nodpi/*.png    static layers, glyphs, preview
+//   tools/render/out/frames/<name>/NNNN.png + meta  animation frames (packed by make_webp.py)
+//   docs/screenshots/*.png                         composited renders of the face
+//
+// Usage: (cd tools/render && npm install && node render.mjs && python3 make_webp.py)
+
+import { chromium } from 'playwright';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, '../..');
+const REFDIR = path.join(ROOT, 'reference');
+const RES = path.join(ROOT, 'watchface/src/main/res/drawable-nodpi');
+const FRAMES = path.join(HERE, 'out/frames');
+const SHOTS = path.join(ROOT, 'docs/screenshots');
+for (const d of [RES, FRAMES, SHOTS]) fs.mkdirSync(d, { recursive: true });
+
+// ---- Layout (see DECISIONS.md). The face is 426x426 units = Pixel Watch 5 pixels, 1:1.
+// The scene is a 71x71 window of game pixels scaled x6 (exactly 426 px).
+const PX = 426, K = 6, LO = 71, OFF = 0;
+const SKY = { tx: -224, ty: -19 };          // moon (game 248..270, 20..42) lands at lo 24..46, 1..23
+const ROOF = { tx: 0, ty: -64, off: 50 };   // roof [70,128,60] at lo 10..70, top at lo 64; chimney at 20..26
+const HOME = { x: 28, y: 55 };              // Lyra's idle sprite origin (lo), standing on that roof
+const LYRA_BOX = [23, 47, 26, 18];          // lo box covering every idle frame (tail, breathing, blink)
+const TIME = { k: 7, box: [33, 146, 360, 56], col: '#f0a040' };  // CATSCAPE title orange
+const DATE = { k: 3, box: [33, 212, 360, 24], col: '#f1e7da' };  // game text cream
+const AMB = { time: '#8a8a8a', date: '#6a6a6a', lyra: '#7a5a34' };
+const TICK_MS = 1000 / 60, STEP = 4;        // game ticks are 60 Hz; frames sampled every 4 ticks (15 fps)
+
+const FONTS = {
+  ps2p: fs.readFileSync(path.join(HERE, 'fonts/PressStart2P-Regular.ttf')).toString('base64'),
+  vt: fs.readFileSync(path.join(HERE, 'fonts/VT323-Regular.ttf')).toString('base64'),
+};
+const FONT_CSS = `@font-face{font-family:"Press Start 2P";src:url(data:font/ttf;base64,${FONTS.ps2p}) format("truetype");}
+@font-face{font-family:"VT323";src:url(data:font/ttf;base64,${FONTS.vt}) format("truetype");}`;
+
+function patchGame(src) {
+  const hook = '// Test hook';
+  if (!src.includes('const cvs = document.getElementById') || !src.includes(hook)) throw new Error('game.js layout changed');
+  const expose = `window.__G = { lo, get ctx(){return ctx;}, get dctx(){return dctx;}, drawSprite, CAT, CAT_TOP, CAT_PAL,
+    drawNightSky, drawRooftops, roofYAt, BIRD1, BIRD2, BIRD3, BIRD_PAL, drawCat, drawThought, flushText, newPlayer,
+    set frame(v){frame=v;}, set S(v){S=v;}, set player(v){player=v;}, set thoughts(v){thoughts=v;}, set state(v){state=v;},
+    set cvs(v){cvs=v;}, get realCvs(){return document.getElementById('game');} };\n`;
+  return src.replace('const cvs = document.getElementById', 'let cvs = document.getElementById').replace(hook, expose + hook);
+}
+
+async function launch() {
+  try { return await chromium.launch(); } catch { return await chromium.launch({ channel: 'chrome' }); }
+}
+const browser = await launch();
+const page = await browser.newPage({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
+await page.route('https://fonts.googleapis.com/**', r => r.fulfill({ contentType: 'text/css', body: FONT_CSS }));
+await page.route('**/game.js', r => r.fulfill({ contentType: 'text/javascript', body: patchGame(fs.readFileSync(path.join(REFDIR, 'game.js'), 'utf8')) }));
+await page.route('**/style.css', r => r.fulfill({ contentType: 'text/css', body: '' }));
+await page.addInitScript(() => { globalThis.__CATSCAPE_TEST__ = {}; });
+await page.goto(pathToFileURL(path.join(REFDIR, 'index.html')).href);
+await page.evaluate(async () => { await document.fonts.load('8px "Press Start 2P"'); await document.fonts.load('10px VT323'); });
+if (!await page.evaluate(() => document.fonts.check('8px "Press Start 2P"') && document.fonts.check('10px VT323') && !!window.__G))
+  throw new Error('fonts or game hook missing');
+
+// ---- In-page helpers
+await page.evaluate((L) => {
+  const G = window.__G;
+  Object.assign(window, { L });
+  const out = G.realCvs; out.width = L.PX; out.height = L.PX;
+  window.__out = out;
+  // Lyra's idle poses: the game's CAT.idle, plus small derived tail edits (the game has no tail
+  // animation; see DECISIONS.md). Breathing redraws the game's CAT_TOP one game pixel lower.
+  const setc = (rows, r, c, ch) => { rows[r] = rows[r].slice(0, c) + ch + rows[r].slice(c + 1); };
+  const tailA = G.CAT_TOP.slice(); setc(tailA, 2, 0, '.'); setc(tailA, 2, 1, 'd');
+  const tailB = G.CAT_TOP.slice(); setc(tailB, 2, 0, '.'); setc(tailB, 3, 0, '.'); setc(tailB, 3, 1, 'd'); setc(tailB, 2, 2, 'd');
+  const legs = G.CAT.idle.slice(7);
+  window.__lyra = (x, y, pose = {}) => {
+    const top = pose.tail === 'A' ? tailA : pose.tail === 'B' ? tailB : G.CAT_TOP;
+    const ov = pose.blink ? { k: 'o' } : null, flip = !!pose.flip;
+    if (pose.spr) { G.drawSprite(pose.spr, G.CAT_PAL, x, y, flip, 1, ov); return; }
+    G.drawSprite(legs, G.CAT_PAL, x, y + 7, flip, 1, ov);
+    G.drawSprite(top, G.CAT_PAL, x, y + (pose.dip ? 1 : 0), flip, 1, ov);
+  };
+  window.__clearLo = () => { const c = G.ctx; c.setTransform(1, 0, 0, 1, 0, 0); c.clearRect(0, 0, 320, 192); c.globalAlpha = 1; };
+  window.__sky = (frame) => {
+    const c = G.ctx; G.frame = frame;
+    c.fillStyle = '#0b1030'; c.fillRect(0, 0, L.LO, L.LO);
+    c.setTransform(1, 0, 0, 1, L.SKY.tx, L.SKY.ty); G.drawNightSky(); c.setTransform(1, 0, 0, 1, 0, 0);
+  };
+  window.__roofs = () => { const c = G.ctx; c.setTransform(1, 0, 0, 1, L.ROOF.tx, L.ROOF.ty); G.drawRooftops(L.ROOF.off); c.setTransform(1, 0, 0, 1, 0, 0); };
+  window.__roofTop = (x) => G.roofYAt(x - L.ROOF.tx, L.ROOF.off) + L.ROOF.ty;
+  // lo -> output canvas, like the game's render(): integer upscale, smoothing off.
+  window.__blit = () => {
+    // The game's fit() resizes its canvas with the page; pin it to the face size on every frame.
+    if (__out.width !== L.PX || __out.height !== L.PX) { __out.width = L.PX; __out.height = L.PX; }
+    const d = G.dctx; d.setTransform(1, 0, 0, 1, 0, 0); d.clearRect(0, 0, L.PX, L.PX); d.globalAlpha = 1;
+    d.imageSmoothingEnabled = false; d.drawImage(G.lo, 0, 0, L.LO, L.LO, L.OFF, L.OFF, L.LO * L.K, L.LO * L.K);
+  };
+  window.__png = (box) => {
+    if (!box) return __out.toDataURL('image/png').split(',')[1];
+    const c = document.createElement('canvas'); c.width = box[2]; c.height = box[3];
+    c.getContext('2d').drawImage(__out, -box[0], -box[1]); return c.toDataURL('image/png').split(',')[1];
+  };
+  window.__snap = () => { const c = document.createElement('canvas'); c.width = L.PX; c.height = L.PX; c.getContext('2d').drawImage(__out, 0, 0); return c; };
+  // Game-pixel box -> output pixel box
+  window.__pxBox = (b) => [b[0] * L.K + L.OFF, b[1] * L.K + L.OFF, b[2] * L.K, b[3] * L.K];
+
+  // ---- Bitmap font glyphs: Press Start 2P at its native 8 px, alpha thresholded, with the game's
+  // text shadow (rgba(0,0,0,.6) one font pixel down-right), scaled by an integer k with no smoothing.
+  window.__glyph = (ch, col, k, shadow) => {
+    const s = document.createElement('canvas'); s.width = 8; s.height = 8;
+    const g = s.getContext('2d'); g.font = '8px "Press Start 2P"'; g.textBaseline = 'alphabetic'; g.fillStyle = '#fff';
+    g.fillText(ch, 0, 8);  // Press Start 2P ink sits 8..2 px above the baseline
+    const src = g.getImageData(0, 0, 8, 8).data;
+    const o = document.createElement('canvas'); o.width = 8 * k; o.height = 8 * k;
+    const og = o.getContext('2d');
+    const on = (x, y) => x >= 0 && y >= 0 && x < 8 && y < 8 && src[(y * 8 + x) * 4 + 3] >= 128;
+    for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {
+      if (on(x, y)) { og.fillStyle = col; og.fillRect(x * k, y * k, k, k); }
+      else if (shadow && on(x - 1, y - 1)) { og.fillStyle = 'rgba(0,0,0,.6)'; og.fillRect(x * k, y * k, k, k); }
+    }
+    return o;
+  };
+}, { PX, K, LO, OFF, SKY, ROOF, HOME, LYRA_BOX, TIME, DATE, AMB });
+
+const save = (file, b64) => fs.writeFileSync(file, Buffer.from(b64, 'base64'));
+const box = await page.evaluate((b) => __pxBox(b), LYRA_BOX);
+
+// ---- Static background: night sky + moon + rooftops (no Lyra).
+const BG_FRAME = 30;
+await page.evaluate((f) => { __clearLo(); __sky(f); __roofs(); __blit(); }, BG_FRAME);
+save(path.join(RES, 'bg_active.png'), await page.evaluate(() => __png()));
+
+// ---- Ambient: only the roofs' 1-px top edges (#1c1c34, the game's own roof highlight) on black,
+// then sleeping Lyra (idle pose, eyes shut with the game's blink override) as a dim outline.
+await page.evaluate(({ col, home }) => {
+  const G = window.__G, c = G.ctx;
+  __clearLo();
+  const fr = c.fillRect;
+  c.fillRect = function (...a) { if (this.fillStyle === '#1c1c34') fr.apply(this, a); };
+  __roofs(); c.fillRect = fr;
+  // Lyra outline: draw her on a scratch area of lo, keep only pixels with an empty 4-neighbour.
+  const sx = 200, sy = 100; c.clearRect(sx - 2, sy - 2, 24, 14);
+  __lyra(sx, sy, { blink: true });
+  const d = c.getImageData(sx - 1, sy - 1, 18, 11).data, a = (x, y) => d[(y * 18 + x) * 4 + 3] > 0;
+  c.clearRect(sx - 2, sy - 2, 24, 14);
+  c.fillStyle = col;
+  for (let y = 1; y < 10; y++) for (let x = 1; x < 17; x++)
+    if (a(x, y) && (!a(x - 1, y) || !a(x + 1, y) || !a(x, y - 1) || !a(x, y + 1))) c.fillRect(home.x + x - 1, home.y + y - 1, 1, 1);
+  __blit();
+}, { col: AMB.lyra, home: HOME });
+save(path.join(RES, 'scene_ambient.png'), await page.evaluate(() => __png()));
+
+// ---- Glyphs
+const TIME_CHARS = '0123456789:';
+const DATE_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ ';
+const glyphName = (ch) => ch === ':' ? 'colon' : ch === ' ' ? 'space' : /[0-9]/.test(ch) ? 'n' + ch : ch.toLowerCase();
+const fontSets = [
+  { prefix: 'gt_', chars: TIME_CHARS, col: TIME.col, k: TIME.k, shadow: true },
+  { prefix: 'gd_', chars: DATE_CHARS, col: DATE.col, k: DATE.k, shadow: true },
+  { prefix: 'at_', chars: TIME_CHARS, col: AMB.time, k: TIME.k, shadow: false },
+  { prefix: 'ad_', chars: DATE_CHARS, col: AMB.date, k: DATE.k, shadow: false },
+];
+for (const f of fontSets) for (const ch of f.chars) {
+  save(path.join(RES, f.prefix + glyphName(ch) + '.png'), await page.evaluate(({ ch, col, k, shadow }) =>
+    __glyph(ch, col, k, shadow).toDataURL('image/png').split(',')[1], { ch, col: f.col, k: f.k, shadow: f.shadow }));
+}
+
+// ---- Animations. Each scene function draws one tick t into lo (and may queue game text/thoughts);
+// frames are written as PNG + meta.json for make_webp.py.
+async function animation(name, ticks, crop, holds) {
+  const dir = path.join(FRAMES, name);
+  fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
+  const durations = [];
+  let n = 0;
+  for (const [t, ms] of ticks) {
+    const b64 = await page.evaluate(([name, t, crop]) => { __scene[name](t); return __png(crop); }, [name, t, crop]);
+    save(path.join(dir, String(n++).padStart(4, '0') + '.png'), b64);
+    durations.push(Math.round(ms));
+  }
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ durations, box: crop, holds }));
+}
+const evenTicks = (total) => Array.from({ length: Math.ceil(total / STEP) }, (_, i) => [i * STEP, STEP * TICK_MS]);
+
+await page.evaluate(({ HOME, LYRA_BOX, BG_FRAME }) => {
+  const G = window.__G, c = () => G.ctx;
+  const S_SCENE = 6;
+  // Background patch over Lyra's idle spot so the idle layer underneath never shows during a moment.
+  const homePatch = () => { c().save(); c().beginPath(); c().rect(...LYRA_BOX); c().clip(); __sky(BG_FRAME); __roofs(); c().restore(); };
+  const birdSpr = (t) => ((t >> 2) & 1) ? G.BIRD2 : G.BIRD3;
+  const lerp = (a, b, k) => a + (b - a) * Math.max(0, Math.min(1, k));
+  window.__scene = {
+    // Idle: tick value is an index into IDLE poses (see below).
+    lyra_idle(i) { __clearLo(); __lyra(HOME.x, HOME.y, window.__IDLE[i]); __blit(); },
+
+    // Trot: Lyra trots off along the rooftops to the right and comes back round from the left,
+    // following the roofline with the game's drawWin() easing (fast fall, quick hop up).
+    moment_trot(t) {
+      __clearLo(); homePatch();
+      const speed = 0.6, start = 10, lap = 71 + 16 + 4;
+      let x = HOME.x, moving = t >= start && t < start + lap / speed;
+      if (moving) { x = HOME.x + (t - start) * speed; if (x > 71 + 2) x -= lap; }
+      // Replay the easing from tick 0 so any tick can be rendered on its own.
+      const posAt = (u) => { let px = HOME.x; if (u >= start && u < start + lap / speed) { px = HOME.x + (u - start) * speed; if (px > 71 + 2) px -= lap; } return px; };
+      let y = HOME.y, target = y;
+      for (let u = 0; u <= t; u++) { target = __roofTop(posAt(u) + 8) - 9; y += (target - y) * (target < y ? 0.35 : 0.5); }
+      const st = { y };
+      const settled = Math.abs(st.y - target) < 1;
+      const bob = moving && settled ? -Math.round(Math.abs(Math.sin(t / 6))) : 0;
+      const spr = !moving ? null : !settled ? G.CAT.jump : ((t >> 3) % 2 ? G.CAT.run1 : G.CAT.run2);
+      __lyra(Math.round(x), Math.round(moving ? st.y : HOME.y) + bob, spr ? { spr } : {});
+      __blit();
+    },
+
+    // Bird: a bird (the game's BIRD sprites and palette) flies in and perches on the roof; Lyra
+    // wiggles, pounces, the bird takes off the way it leaves the bedroom sill (birdPos), Lyra
+    // lands and trots back home.
+    moment_bird(t) {
+      __clearLo(); homePatch();
+      const perch = { x: 52, y: __roofTop(54) - 5 };
+      if (t < 64) { const k = t / 64; G.drawSprite(birdSpr(t), G.BIRD_PAL, lerp(76, perch.x, k), lerp(8, perch.y, k) - Math.sin(k * Math.PI) * 6, true); }
+      else if (t < 128) G.drawSprite(G.BIRD1, G.BIRD_PAL, perch.x + ((t >> 6) % 3 === 2 ? 1 : 0), perch.y + ((t >> 4) % 4 === 0 ? -1 : 0), ((t - 64) >> 5) % 2 === 1);
+      else { const k = t - 128; G.drawSprite(birdSpr(k), G.BIRD_PAL, perch.x + k * 0.9, perch.y - k * 0.8 - Math.sin(k / 3) * 1.5); }
+      const land = 40;
+      if (t < 124) __lyra(HOME.x + (t >= 96 ? ((t >> 2) & 1) : 0), HOME.y, { blink: t >= 70 && t < 76 });
+      else if (t < 154) { const k = (t - 124) / 30; __lyra(Math.round(lerp(HOME.x, land, k)), Math.round(HOME.y - Math.sin(k * Math.PI) * 12), { spr: G.CAT.jump }); }
+      else if (t < 186) __lyra(land, HOME.y, { blink: t >= 172 && t < 178 });
+      else if (t < 221) __lyra(Math.round(lerp(land, HOME.x, (t - 186) / 35)), HOME.y, { spr: (t >> 3) % 2 ? G.CAT.run1 : G.CAT.run2, flip: true });
+      else __lyra(HOME.x, HOME.y, { flip: t < 232 });
+      __blit();
+    },
+
+    // Mew: the game's own drawCat() meow bubble ("mew") and two paw swipes.
+    moment_mew(t) {
+      __clearLo(); homePatch();
+      G.state = 'play'; G.S = S_SCENE; G.frame = 1;
+      const p = G.newPlayer(); p.x = HOME.x + 2; p.y = HOME.y - 1;
+      p.meowT = t >= 8 && t < 53 ? 53 - t : 0;
+      p.pawT = t >= 62 && t < 74 ? 74 - t : t >= 82 && t < 94 ? 94 - t : 0;
+      G.player = p; G.drawCat();
+      __blit();
+      const d = G.dctx; d.setTransform(1, 0, 0, 1, L.OFF, L.OFF); G.flushText(); d.setTransform(1, 0, 0, 1, 0, 0);
+    },
+
+    // Thought: the game's drawThought() bubble with one of Lyra's own lines.
+    moment_thought(t) {
+      __clearLo(); homePatch();
+      __lyra(HOME.x, HOME.y, { blink: t >= 120 && t < 126 });
+      __blit();
+      const TS = 2.5, head = 246, top = 324, dy = 18;
+      G.state = 'play'; G.S = TS;
+      const p = G.newPlayer(); p.x = head / TS - 10; p.y = (top - dy) / TS + 3 + 3; G.player = p;
+      G.thoughts = [{ text: 'Oopsie. Not sorry.', t, dur: 180 }];
+      G.cvs = { width: 352, height: 426 };
+      const d = G.dctx; d.setTransform(1, 0, 0, 1, 0, dy); G.drawThought(); d.setTransform(1, 0, 0, 1, 0, 0);
+      G.cvs = G.realCvs;
+    },
+  };
+}, { HOME, LYRA_BOX, BG_FRAME });
+
+// Idle loop (~9 s): breathing (one game pixel), the game's blink, and a tail flick.
+const IDLE = [
+  [{}, 1400], [{ dip: true }, 700], [{}, 1300], [{ blink: true }, 100], [{}, 500], [{ dip: true }, 700],
+  [{}, 700], [{ tail: 'A' }, 130], [{ tail: 'B' }, 130], [{ tail: 'A' }, 130], [{}, 160], [{ tail: 'A' }, 130],
+  [{}, 1100], [{ dip: true }, 700], [{}, 600], [{ blink: true }, 100], [{}, 400],
+];
+await page.evaluate((poses) => { window.__IDLE = poses; }, IDLE.map(p => p[0]));
+await animation('lyra_idle', IDLE.map((p, i) => [i, p[1]]), box, null);
+await animation('moment_trot', evenTicks(176), null);
+await animation('moment_bird', evenTicks(240), null);
+await animation('moment_mew', evenTicks(120), null);
+await animation('moment_thought', evenTicks(180), null);
+
+// ---- Screenshots: the face composited in WFF draw order (bg, idle Lyra, moment, time, date),
+// clipped to the round screen. Time 10:08, Thu 22 Oct 2026.
+async function shot(file, { ambient = false, idle = 0, moment = null, t = 0 } = {}) {
+  const b64 = await page.evaluate(({ ambient, idle, moment, t, box, TIME, DATE, AMB }) => {
+    const o = document.createElement('canvas'); o.width = L.PX; o.height = L.PX;
+    const g = o.getContext('2d'); g.imageSmoothingEnabled = false;
+    g.fillStyle = '#000'; g.fillRect(0, 0, L.PX, L.PX);
+    const img = (src) => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.src = src; });
+    return (async () => {
+      if (ambient) g.drawImage(await img('data:image/png;base64,' + window.__ambient), 0, 0);
+      else {
+        g.drawImage(await img('data:image/png;base64,' + window.__bg), 0, 0);
+        __scene.lyra_idle(idle); g.drawImage(__snap(), 0, 0);
+        if (moment) { __scene[moment](t); g.drawImage(__snap(), 0, 0); }
+      }
+      const text = (str, set, b) => {
+        const k = set.k, w = 8 * k * str.length, x = b[0] + (b[2] - w) / 2;
+        [...str].forEach((ch, i) => g.drawImage(__glyph(ch, set.col, k, set.shadow), x + i * 8 * k, b[1]));
+      };
+      text('10:08', { k: TIME.k, col: ambient ? AMB.time : TIME.col, shadow: !ambient }, TIME.box);
+      text('THU 22 OCT', { k: DATE.k, col: ambient ? AMB.date : DATE.col, shadow: !ambient }, DATE.box);
+      g.globalCompositeOperation = 'destination-in'; g.beginPath(); g.arc(L.PX / 2, L.PX / 2, L.PX / 2, 0, Math.PI * 2); g.fill();
+      g.globalCompositeOperation = 'destination-over'; g.fillStyle = '#000'; g.fillRect(0, 0, L.PX, L.PX);
+      return o.toDataURL('image/png').split(',')[1];
+    })();
+  }, { ambient, idle, moment, t, box, TIME, DATE, AMB });
+  save(file, b64);
+}
+await page.evaluate(([bg, amb]) => { window.__bg = bg; window.__ambient = amb; },
+  [fs.readFileSync(path.join(RES, 'bg_active.png')).toString('base64'), fs.readFileSync(path.join(RES, 'scene_ambient.png')).toString('base64')]);
+await shot(path.join(RES, 'preview.png'));
+await shot(path.join(SHOTS, 'active.png'));
+await shot(path.join(SHOTS, 'ambient.png'), { ambient: true });
+await shot(path.join(SHOTS, 'moment_trot.png'), { moment: 'moment_trot', t: 40 });
+await shot(path.join(SHOTS, 'moment_bird.png'), { moment: 'moment_bird', t: 136 });
+await shot(path.join(SHOTS, 'moment_mew.png'), { moment: 'moment_mew', t: 30 });
+await shot(path.join(SHOTS, 'moment_thought.png'), { moment: 'moment_thought', t: 90 });
+
+fs.writeFileSync(path.join(HERE, 'out/layout.json'), JSON.stringify({ PX, K, LO, OFF, HOME, LYRA_BOX_PX: box, TIME, DATE }, null, 2));
+await browser.close();
+console.log('rendered; lyra box px', box);

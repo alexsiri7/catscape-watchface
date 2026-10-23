@@ -1,0 +1,197 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Catscape - Watch Face Format v5, Pixel Watch 5 (426x426, so 1 unit = 1 screen pixel and no bitmap is
+  ever resampled). Every bitmap comes from tools/render/render.mjs, which draws it with the Catscape
+  game's own code (reference/game.js) at 1x and scales it x6 (scene) or x7/x3 (Press Start 2P glyphs)
+  with nearest-neighbour. Box coordinates match tools/render/out/layout.json.
+  Draw order: sky + rooftops -> idle Lyra -> Lyra moments -> time -> date.
+-->
+<WatchFace width="426" height="426" clipShape="CIRCLE">
+  <Metadata key="CLOCK_TYPE" value="DIGITAL" />
+  <Metadata key="PREVIEW_TIME" value="10:08:32" />
+
+  <!-- Press Start 2P (the game's UI font) at its native 8 px grid with the game's text shadow baked in.
+       size == glyph height, so glyphs are drawn 1:1. -->
+  <BitmapFonts>
+    <BitmapFont name="pixel_time">
+      <Character name="0" resource="gt_n0" width="56" height="56" />
+      <Character name="1" resource="gt_n1" width="56" height="56" />
+      <Character name="2" resource="gt_n2" width="56" height="56" />
+      <Character name="3" resource="gt_n3" width="56" height="56" />
+      <Character name="4" resource="gt_n4" width="56" height="56" />
+      <Character name="5" resource="gt_n5" width="56" height="56" />
+      <Character name="6" resource="gt_n6" width="56" height="56" />
+      <Character name="7" resource="gt_n7" width="56" height="56" />
+      <Character name="8" resource="gt_n8" width="56" height="56" />
+      <Character name="9" resource="gt_n9" width="56" height="56" />
+      <Character name=":" resource="gt_colon" width="56" height="56" />
+    </BitmapFont>
+    <BitmapFont name="pixel_date">
+      <Character name="0" resource="gd_n0" width="24" height="24" />
+      <Character name="1" resource="gd_n1" width="24" height="24" />
+      <Character name="2" resource="gd_n2" width="24" height="24" />
+      <Character name="3" resource="gd_n3" width="24" height="24" />
+      <Character name="4" resource="gd_n4" width="24" height="24" />
+      <Character name="5" resource="gd_n5" width="24" height="24" />
+      <Character name="6" resource="gd_n6" width="24" height="24" />
+      <Character name="7" resource="gd_n7" width="24" height="24" />
+      <Character name="8" resource="gd_n8" width="24" height="24" />
+      <Character name="9" resource="gd_n9" width="24" height="24" />
+      <Character name="A" resource="gd_a" width="24" height="24" />
+      <Character name="B" resource="gd_b" width="24" height="24" />
+      <Character name="C" resource="gd_c" width="24" height="24" />
+      <Character name="D" resource="gd_d" width="24" height="24" />
+      <Character name="E" resource="gd_e" width="24" height="24" />
+      <Character name="F" resource="gd_f" width="24" height="24" />
+      <Character name="G" resource="gd_g" width="24" height="24" />
+      <Character name="H" resource="gd_h" width="24" height="24" />
+      <Character name="I" resource="gd_i" width="24" height="24" />
+      <Character name="J" resource="gd_j" width="24" height="24" />
+      <Character name="K" resource="gd_k" width="24" height="24" />
+      <Character name="L" resource="gd_l" width="24" height="24" />
+      <Character name="M" resource="gd_m" width="24" height="24" />
+      <Character name="N" resource="gd_n" width="24" height="24" />
+      <Character name="O" resource="gd_o" width="24" height="24" />
+      <Character name="P" resource="gd_p" width="24" height="24" />
+      <Character name="Q" resource="gd_q" width="24" height="24" />
+      <Character name="R" resource="gd_r" width="24" height="24" />
+      <Character name="S" resource="gd_s" width="24" height="24" />
+      <Character name="T" resource="gd_t" width="24" height="24" />
+      <Character name="U" resource="gd_u" width="24" height="24" />
+      <Character name="V" resource="gd_v" width="24" height="24" />
+      <Character name="W" resource="gd_w" width="24" height="24" />
+      <Character name="X" resource="gd_x" width="24" height="24" />
+      <Character name="Y" resource="gd_y" width="24" height="24" />
+      <Character name="Z" resource="gd_z" width="24" height="24" />
+      <Character name=" " resource="gd_space" width="24" height="24" />
+    </BitmapFont>
+    <BitmapFont name="pixel_time_ambient">
+      <Character name="0" resource="at_n0" width="56" height="56" />
+      <Character name="1" resource="at_n1" width="56" height="56" />
+      <Character name="2" resource="at_n2" width="56" height="56" />
+      <Character name="3" resource="at_n3" width="56" height="56" />
+      <Character name="4" resource="at_n4" width="56" height="56" />
+      <Character name="5" resource="at_n5" width="56" height="56" />
+      <Character name="6" resource="at_n6" width="56" height="56" />
+      <Character name="7" resource="at_n7" width="56" height="56" />
+      <Character name="8" resource="at_n8" width="56" height="56" />
+      <Character name="9" resource="at_n9" width="56" height="56" />
+      <Character name=":" resource="at_colon" width="56" height="56" />
+    </BitmapFont>
+    <BitmapFont name="pixel_date_ambient">
+      <Character name="0" resource="ad_n0" width="24" height="24" />
+      <Character name="1" resource="ad_n1" width="24" height="24" />
+      <Character name="2" resource="ad_n2" width="24" height="24" />
+      <Character name="3" resource="ad_n3" width="24" height="24" />
+      <Character name="4" resource="ad_n4" width="24" height="24" />
+      <Character name="5" resource="ad_n5" width="24" height="24" />
+      <Character name="6" resource="ad_n6" width="24" height="24" />
+      <Character name="7" resource="ad_n7" width="24" height="24" />
+      <Character name="8" resource="ad_n8" width="24" height="24" />
+      <Character name="9" resource="ad_n9" width="24" height="24" />
+      <Character name="A" resource="ad_a" width="24" height="24" />
+      <Character name="B" resource="ad_b" width="24" height="24" />
+      <Character name="C" resource="ad_c" width="24" height="24" />
+      <Character name="D" resource="ad_d" width="24" height="24" />
+      <Character name="E" resource="ad_e" width="24" height="24" />
+      <Character name="F" resource="ad_f" width="24" height="24" />
+      <Character name="G" resource="ad_g" width="24" height="24" />
+      <Character name="H" resource="ad_h" width="24" height="24" />
+      <Character name="I" resource="ad_i" width="24" height="24" />
+      <Character name="J" resource="ad_j" width="24" height="24" />
+      <Character name="K" resource="ad_k" width="24" height="24" />
+      <Character name="L" resource="ad_l" width="24" height="24" />
+      <Character name="M" resource="ad_m" width="24" height="24" />
+      <Character name="N" resource="ad_n" width="24" height="24" />
+      <Character name="O" resource="ad_o" width="24" height="24" />
+      <Character name="P" resource="ad_p" width="24" height="24" />
+      <Character name="Q" resource="ad_q" width="24" height="24" />
+      <Character name="R" resource="ad_r" width="24" height="24" />
+      <Character name="S" resource="ad_s" width="24" height="24" />
+      <Character name="T" resource="ad_t" width="24" height="24" />
+      <Character name="U" resource="ad_u" width="24" height="24" />
+      <Character name="V" resource="ad_v" width="24" height="24" />
+      <Character name="W" resource="ad_w" width="24" height="24" />
+      <Character name="X" resource="ad_x" width="24" height="24" />
+      <Character name="Y" resource="ad_y" width="24" height="24" />
+      <Character name="Z" resource="ad_z" width="24" height="24" />
+      <Character name=" " resource="ad_space" width="24" height="24" />
+    </BitmapFont>
+  </BitmapFonts>
+
+  <Scene backgroundColor="#000000">
+
+    <!-- ===================== Active mode ===================== -->
+    <Group name="active" x="0" y="0" width="426" height="426">
+      <Variant mode="AMBIENT" target="alpha" value="0" />
+
+      <!-- Night sky, moon and stars (drawNightSky) over the rooftops (drawRooftops). -->
+      <PartImage name="background" x="0" y="0" width="426" height="426">
+        <Image resource="bg_active" />
+      </PartImage>
+
+      <!-- Lyra idle on the roof: breathes, blinks (the game's blink) and flicks her tail; ~9 s loop. -->
+      <PartAnimatedImage name="lyra_idle" x="138" y="282" width="156" height="108">
+        <AnimationController play="ON_VISIBLE" repeat="TRUE" resumePlayBack="TRUE"
+            beforePlaying="FIRST_FRAME" afterPlaying="FIRST_FRAME" />
+        <AnimatedImage resource="lyra_idle" format="WEBP" />
+      </PartAnimatedImage>
+
+      <!-- Lyra moments: full-dial tap target. Each trigger picks one at random and plays it once.
+           Every frame repaints the background over Lyra's idle spot and starts/ends on her idle pose,
+           so the idle layer underneath never shows through. Tap plays one; one also plays every minute. -->
+      <PartAnimatedImage name="moments" x="0" y="0" width="426" height="426">
+        <AnimationController play="TAP ON_NEXT_MINUTE" loopCount="1"
+            beforePlaying="HIDE" afterPlaying="HIDE" />
+        <AnimatedImages change="TAP ON_NEXT_MINUTE" changeDirection="RANDOM">
+          <AnimatedImage resource="moment_trot" format="WEBP" />
+          <AnimatedImage resource="moment_bird" format="WEBP" />
+          <AnimatedImage resource="moment_mew" format="WEBP" />
+          <AnimatedImage resource="moment_thought" format="WEBP" />
+        </AnimatedImages>
+      </PartAnimatedImage>
+
+      <DigitalClock x="33" y="146" width="360" height="56">
+        <TimeText format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="0" width="360" height="56">
+          <BitmapFont family="pixel_time" size="56" />
+        </TimeText>
+      </DigitalClock>
+
+      <PartText name="date" x="33" y="212" width="360" height="24">
+        <Text align="CENTER">
+          <BitmapFont family="pixel_date" size="24">
+            <Upper>
+              <Template>%s %s %s<Parameter expression="[DAY_OF_WEEK_S]" /><Parameter expression="[DAY]" /><Parameter expression="[MONTH_S]" /></Template>
+            </Upper>
+          </BitmapFont>
+        </Text>
+      </PartText>
+    </Group>
+
+    <!-- ===================== Ambient mode ===================== -->
+    <!-- Black, no animation: the roofs' 1 px top edges in the game's own dark roof colour, Lyra asleep
+         (eyes shut) as a dim outline, grey time and date. -->
+    <Group name="ambient" x="0" y="0" width="426" height="426" alpha="0">
+      <Variant mode="AMBIENT" target="alpha" value="255" />
+      <PartImage name="scene_ambient" x="0" y="0" width="426" height="426">
+        <Image resource="scene_ambient" />
+      </PartImage>
+
+      <DigitalClock x="33" y="146" width="360" height="56">
+        <TimeText format="hh:mm" hourFormat="SYNC_TO_DEVICE" align="CENTER" x="0" y="0" width="360" height="56">
+          <BitmapFont family="pixel_time_ambient" size="56" />
+        </TimeText>
+      </DigitalClock>
+
+      <PartText name="date_ambient" x="33" y="212" width="360" height="24">
+        <Text align="CENTER">
+          <BitmapFont family="pixel_date_ambient" size="24">
+            <Upper>
+              <Template>%s %s %s<Parameter expression="[DAY_OF_WEEK_S]" /><Parameter expression="[DAY]" /><Parameter expression="[MONTH_S]" /></Template>
+            </Upper>
+          </BitmapFont>
+        </Text>
+      </PartText>
+    </Group>
+  </Scene>
+</WatchFace>

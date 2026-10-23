@@ -1,0 +1,12 @@
+{
+  "name": "catscape-watchface-render",
+  "private": true,
+  "description": "Renders Catscape watch face assets from the game's own drawing code",
+  "type": "module",
+  "scripts": {
+    "render": "node render.mjs"
+  },
+  "dependencies": {
+    "playwright": "^1.56.0"
+  }
+}
