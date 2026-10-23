@@ -51,6 +51,9 @@ and memory check, and art rendered from source. The differences are below.
   tail animation. These are the only pixels in the face that the game doesn't draw itself.
 
 ## Lyra moments (tap + every minute)
+- **Battery.** The once-a-minute moment can't run in ambient or wake the display. It lives in the `active` group,
+  which a `Variant mode="AMBIENT"` sets to alpha 0. WFF doesn't run animations in ambient, and a watch face has no
+  way to wake the screen. So it only plays while the face is already interactive, for at most 4 s a minute.
 - One full-dial `PartAnimatedImage` (the tap target) with `AnimatedImages changeDirection="RANDOM"`, `play="TAP
   ON_NEXT_MINUTE"`, played once, hidden before and after. This is the same mechanism as Midnight Manor, and it was
   confirmed on the real watch (see below).
@@ -67,23 +70,37 @@ and memory check, and art rendered from source. The differences are below.
 - **Thought (3.0 s):** `drawThought` (cloud bubble, shrinking trail to her head, fade in/out) with one of her in-game
   lines, "Oopsie. Not sorry." The bubble sits over the moon. Moments draw below the time and date, so the trail
   passes behind the digits and the time is never covered.
-- **Not done: loaf/stretch.** The game has no such sprites, and inventing a pose would break "exactly as in the
-  game". It could be added as new art if wanted.
+- **Stretch (2.4 s)** and **Loaf (3.0 s, with two slow blinks):** new poses (see "New pose art" below), drawn
+  with the game's `drawSprite`. Each starts and ends on the idle pose like the others.
+
+## New pose art (not from the game)
+- Catscape has no loaf, stretch or sleeping sprite for Lyra, so the owner asked for new art. It lives on its own in
+  `tools/render/lyra_poses.mjs`: three 16×9 sprite strings in the game's exact format (the same grid as `CAT`,
+  `CAT_PAL` letters, feet on the bottom row, facing right). They reuse her real head pixels (`o..o / oooo / okok /
+  oopo`), back stripes and white chin and paws, so she reads as the same cat. `render.mjs` draws them with the
+  game's own `drawSprite`.
+  - `loaf`: legs tucked, head low on the body, tail wrapped along the bottom.
+  - `stretch`: a play bow, with the rear and tail up and the head down between forward-stretched paws.
+  - `sleep`: curled up in a ball, ears up, eyes shut, tail round the front. It is used for ambient only.
 
 ## Ambient
 - Black. The only scene pixels are the roofs' 1 px top edges in the game's own roof highlight `#1c1c34`
-  (`drawRooftops` with every other fill suppressed), and Lyra **asleep**: the idle pose with the game's blink
-  (eyes shut), drawn as a dim brown outline (`#7a5a34`, boundary pixels only).
+  (`drawRooftops` with every other fill suppressed), and Lyra **asleep**,
+  curled up asleep (the new `sleep` pose), drawn as a dim brown outline (`#7a5a34`, boundary pixels only).
+  Only about 6.8 % of the pixels inside the circle are lit.
 - The time and date use separate grey glyph sets (`#8a8a8a` / `#6a6a6a`, no shadow) rather than relying on
   BitmapFont `color` tinting. No animation.
 
 ## Verification
 - Local and CI: build, the WFF v5 validator (PASSED), the memory-footprint evaluator (PASS, active limit 100 MB,
   ambient 10 MB).
-- Rendered composites in `docs/screenshots/` (active, each moment mid-play, ambient) were checked by eye for crisp
+- Rendered composites in `docs/screenshots/` (active, each moment mid-play, including stretch and loaf, and ambient) were checked by eye for crisp
   pixels and layout.
 - **Real Pixel Watch 5** (2026-10-23, `adb` over wireless debugging): installed, set via `DEBUG_SURFACE`,
   screencaps in `docs/screenshots/watch/`: active (24 h, a tail-flick frame), tap → thought bubble, tap → bird, and
   ambient. Pixels are crisp at 1:1, and tap and random moment selection work. The face was then switched back to
   Midnight Manor.
 - No emulator job: Wear OS emulators don't boot here or on hosted CI (see Midnight Manor's DECISIONS.md).
+- 2026-10-23, poses update: installed on the watch again. `docs/screenshots/watch/tap_stretch.png` (stretch moment)
+  and `ambient.png` (curled-up sleep) are real-watch captures. The watch dropped off Wi-Fi before a tap landed on
+  the loaf, so the loaf is checked only in the render (`docs/screenshots/moment_loaf.png`).
