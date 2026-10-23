@@ -20,6 +20,7 @@ import { chromium } from 'playwright';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { LYRA_POSES } from './lyra_poses.mjs';  // new art (not from the game), see that file
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
@@ -66,7 +67,9 @@ const page = await browser.newPage({ viewport: { width: 800, height: 600 }, devi
 await page.route('https://fonts.googleapis.com/**', r => r.fulfill({ contentType: 'text/css', body: FONT_CSS }));
 await page.route('**/game.js', r => r.fulfill({ contentType: 'text/javascript', body: patchGame(fs.readFileSync(path.join(REFDIR, 'game.js'), 'utf8')) }));
 await page.route('**/style.css', r => r.fulfill({ contentType: 'text/css', body: '' }));
-await page.addInitScript(() => { globalThis.__CATSCAPE_TEST__ = {}; });
+// Test-hook flag (the game defines everything, then returns before its loop). The game's fit() resizes
+// its canvas from a ResizeObserver, which could fire between two of our draw calls, so it is stubbed.
+await page.addInitScript(() => { globalThis.__CATSCAPE_TEST__ = {}; window.ResizeObserver = class { observe() {} disconnect() {} }; });
 await page.goto(pathToFileURL(path.join(REFDIR, 'index.html')).href);
 await page.evaluate(async () => { await document.fonts.load('8px "Press Start 2P"'); await document.fonts.load('10px VT323'); });
 if (!await page.evaluate(() => document.fonts.check('8px "Press Start 2P"') && document.fonts.check('10px VT323') && !!window.__G))
@@ -84,9 +87,11 @@ await page.evaluate((L) => {
   const tailA = G.CAT_TOP.slice(); setc(tailA, 2, 0, '.'); setc(tailA, 2, 1, 'd');
   const tailB = G.CAT_TOP.slice(); setc(tailB, 2, 0, '.'); setc(tailB, 3, 0, '.'); setc(tailB, 3, 1, 'd'); setc(tailB, 2, 2, 'd');
   const legs = G.CAT.idle.slice(7);
+  window.__POSES = L.POSES;
   window.__lyra = (x, y, pose = {}) => {
     const top = pose.tail === 'A' ? tailA : pose.tail === 'B' ? tailB : G.CAT_TOP;
     const ov = pose.blink ? { k: 'o' } : null, flip = !!pose.flip;
+    if (pose.pose) { G.drawSprite(window.__POSES[pose.pose], G.CAT_PAL, x, y, flip, 1, ov); return; }
     if (pose.spr) { G.drawSprite(pose.spr, G.CAT_PAL, x, y, flip, 1, ov); return; }
     G.drawSprite(legs, G.CAT_PAL, x, y + 7, flip, 1, ov);
     G.drawSprite(top, G.CAT_PAL, x, y + (pose.dip ? 1 : 0), flip, 1, ov);
@@ -131,7 +136,7 @@ await page.evaluate((L) => {
     }
     return o;
   };
-}, { PX, K, LO, OFF, SKY, ROOF, HOME, LYRA_BOX, TIME, DATE, AMB });
+}, { PX, K, LO, OFF, SKY, ROOF, HOME, LYRA_BOX, TIME, DATE, AMB, POSES: LYRA_POSES });
 
 const save = (file, b64) => fs.writeFileSync(file, Buffer.from(b64, 'base64'));
 const box = await page.evaluate((b) => __pxBox(b), LYRA_BOX);
@@ -142,7 +147,7 @@ await page.evaluate((f) => { __clearLo(); __sky(f); __roofs(); __blit(); }, BG_F
 save(path.join(RES, 'bg_active.png'), await page.evaluate(() => __png()));
 
 // ---- Ambient: only the roofs' 1-px top edges (#1c1c34, the game's own roof highlight) on black,
-// then sleeping Lyra (idle pose, eyes shut with the game's blink override) as a dim outline.
+// then Lyra curled up asleep (new 'sleep' pose, lyra_poses.mjs) as a dim outline.
 await page.evaluate(({ col, home }) => {
   const G = window.__G, c = G.ctx;
   __clearLo();
@@ -151,7 +156,7 @@ await page.evaluate(({ col, home }) => {
   __roofs(); c.fillRect = fr;
   // Lyra outline: draw her on a scratch area of lo, keep only pixels with an empty 4-neighbour.
   const sx = 200, sy = 100; c.clearRect(sx - 2, sy - 2, 24, 14);
-  __lyra(sx, sy, { blink: true });
+  __lyra(sx, sy, { pose: 'sleep' });
   const d = c.getImageData(sx - 1, sy - 1, 18, 11).data, a = (x, y) => d[(y * 18 + x) * 4 + 3] > 0;
   c.clearRect(sx - 2, sy - 2, 24, 14);
   c.fillStyle = col;
@@ -252,6 +257,21 @@ await page.evaluate(({ HOME, LYRA_BOX, BG_FRAME }) => {
       const d = G.dctx; d.setTransform(1, 0, 0, 1, L.OFF, L.OFF); G.flushText(); d.setTransform(1, 0, 0, 1, 0, 0);
     },
 
+    // Stretch: idle -> play-bow stretch (new pose) with a blink -> idle.
+    moment_stretch(t) {
+      __clearLo(); homePatch();
+      __lyra(HOME.x, HOME.y, t >= 12 && t < 118 ? { pose: 'stretch', blink: t >= 70 && t < 76 } : {});
+      __blit();
+    },
+
+    // Loaf: idle -> loaf (new pose) with two slow blinks -> idle.
+    moment_loaf(t) {
+      __clearLo(); homePatch();
+      const slow = (t >= 56 && t < 84) || (t >= 112 && t < 140);
+      __lyra(HOME.x, HOME.y, t >= 12 && t < 168 ? { pose: 'loaf', blink: slow } : {});
+      __blit();
+    },
+
     // Thought: the game's drawThought() bubble with one of Lyra's own lines.
     moment_thought(t) {
       __clearLo(); homePatch();
@@ -280,6 +300,8 @@ await animation('moment_trot', evenTicks(176), null);
 await animation('moment_bird', evenTicks(240), null);
 await animation('moment_mew', evenTicks(120), null);
 await animation('moment_thought', evenTicks(180), null);
+await animation('moment_stretch', evenTicks(144), null);
+await animation('moment_loaf', evenTicks(180), null);
 
 // ---- Screenshots: the face composited in WFF draw order (bg, idle Lyra, moment, time, date),
 // clipped to the round screen. Time 10:08, Thu 22 Oct 2026.
@@ -318,6 +340,8 @@ await shot(path.join(SHOTS, 'moment_trot.png'), { moment: 'moment_trot', t: 40 }
 await shot(path.join(SHOTS, 'moment_bird.png'), { moment: 'moment_bird', t: 136 });
 await shot(path.join(SHOTS, 'moment_mew.png'), { moment: 'moment_mew', t: 30 });
 await shot(path.join(SHOTS, 'moment_thought.png'), { moment: 'moment_thought', t: 90 });
+await shot(path.join(SHOTS, 'moment_stretch.png'), { moment: 'moment_stretch', t: 60 });
+await shot(path.join(SHOTS, 'moment_loaf.png'), { moment: 'moment_loaf', t: 40 });
 
 fs.writeFileSync(path.join(HERE, 'out/layout.json'), JSON.stringify({ PX, K, LO, OFF, HOME, LYRA_BOX_PX: box, TIME, DATE }, null, 2));
 await browser.close();

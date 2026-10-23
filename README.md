@@ -10,8 +10,10 @@ blinks and flicks her tail. Tap the face for a random "Lyra moment" (and one pla
 | Bird | A bird lands on the roof; she wiggles, pounces, and it gets away. |
 | Mew | The game's "mew" bubble and two paw swipes. |
 | Thought | A game-style thought bubble: "Oopsie. Not sorry." |
+| Stretch | A big play-bow stretch, with a blink. |
+| Loaf | She settles into a loaf and slow-blinks at you. |
 
-Ambient mode is black, with the grey time and date and Lyra asleep as a dim outline on the roofline.
+Ambient mode is black, with the grey time and date and Lyra curled up asleep as a dim outline on the roofline.
 
 ![active](docs/screenshots/active.png) ![ambient](docs/screenshots/ambient.png)
 
@@ -29,7 +31,7 @@ runs the WFF validator (v5) and the memory-footprint evaluator, and uploads the 
 
 ## Regenerating the artwork
 
-Every bitmap is drawn by Catscape's own code (`reference/game.js`). Don't edit the PNG/WebP files by hand.
+Every bitmap is drawn by Catscape's own code (`reference/game.js`). The only exception is the new loaf, stretch and sleep poses in `tools/render/lyra_poses.mjs`, which are drawn with the game's `drawSprite`. Don't edit the PNG/WebP files by hand.
 
 ```sh
 cd tools/render && npm install

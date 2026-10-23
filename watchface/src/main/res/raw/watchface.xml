@@ -148,6 +148,8 @@
           <AnimatedImage resource="moment_bird" format="WEBP" />
           <AnimatedImage resource="moment_mew" format="WEBP" />
           <AnimatedImage resource="moment_thought" format="WEBP" />
+          <AnimatedImage resource="moment_stretch" format="WEBP" />
+          <AnimatedImage resource="moment_loaf" format="WEBP" />
         </AnimatedImages>
       </PartAnimatedImage>
 
@@ -169,8 +171,8 @@
     </Group>
 
     <!-- ===================== Ambient mode ===================== -->
-    <!-- Black, no animation: the roofs' 1 px top edges in the game's own dark roof colour, Lyra asleep
-         (eyes shut) as a dim outline, grey time and date. -->
+    <!-- Black, no animation: the roofs' 1 px top edges in the game's own dark roof colour, Lyra curled up
+         asleep as a dim outline, grey time and date. -->
     <Group name="ambient" x="0" y="0" width="426" height="426" alpha="0">
       <Variant mode="AMBIENT" target="alpha" value="255" />
       <PartImage name="scene_ambient" x="0" y="0" width="426" height="426">
