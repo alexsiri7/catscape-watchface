@@ -1,0 +1,7 @@
+build/
+.gradle/
+local.properties
+*.apk
+.idea/
+node_modules/
+tools/render/out/
