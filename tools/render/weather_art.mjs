@@ -164,7 +164,8 @@ export function drawPrecip(c, kind, f) {
   const splash = (x, y) => {
     if (!sheltered || !CANOPY_TOP.has(x)) return;
     const since = (((y - CANOPY_TOP.get(x)) % PERIOD) + PERIOD) % PERIOD, s = since < step ? 1 : since < 2 * step ? 2 : 0;
-    for (const dx of s ? [-s, s] : []) clip(x + dx, floor(x + dx) - s, 1, 1);
+    // Off the canopy's edge, the splash stays at the height of the drop's own column (never the roof).
+    for (const dx of s ? [-s, s] : []) c.fillRect(x + dx, (CANOPY_TOP.get(x + dx) ?? CANOPY_TOP.get(x)) - s, 1, 1);
   };
   const streaks = (list, len, col) => { c.fillStyle = col; fall(c, list, f * step, (x, y) => { clip(x, y, 1, len); splash(x, y); }); };
   const flakes = (list, col, drift) => {
