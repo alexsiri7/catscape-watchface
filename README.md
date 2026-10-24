@@ -1,7 +1,7 @@
 # Catscape watch face
 
 Pixel-art watch face for the Pixel Watch 5, starring Lyra from [Catscape](https://github.com/alexsiri7/catscape).
-It is built with Watch Face Format v5 as a resource-only APK. Lyra sits on a rooftop under the moon; she breathes,
+It is built with Watch Face Format v5 as a resource-only APK. Lyra sits on a rooftop under your real sky; she breathes,
 blinks and flicks her tail. Tap the face for a random "Lyra moment" (and one plays at the top of every minute):
 
 | Moment | What happens |
@@ -16,6 +16,23 @@ blinks and flicks her tail. Tap the face for a random "Lyra moment" (and one pla
 Ambient mode is black, with the grey time and date and Lyra curled up asleep as a dim outline on the roofline.
 
 ![active](docs/screenshots/active.png) ![ambient](docs/screenshots/ambient.png)
+
+## Time of day and weather
+
+Lyra's world follows the real time of day and the watch's weather (WFF's built-in `WEATHER.*` data source; no
+permission, nothing leaves the watch):
+
+- **Time of day:** dawn, day, dusk and night, each with its own flat-banded sky and roof colours. Night has the
+  game's moon and stars, day a sun in the moon's place, dawn and dusk a low sun on the horizon. With weather data
+  the phase comes from `WEATHER.IS_DAY` and `WEATHER.HOURS.1.IS_DAY` (dusk = the last hour of daylight, dawn = the
+  hour before sunrise); without it, from the clock: dawn 06–08, day 08–18, dusk 18–20, night 20–06.
+- **Weather:** clear, partly cloudy, overcast, fog/mist, rain, heavy rain, thunderstorm, snow, heavy snow and
+  sleet. When weather is unavailable (or errored, or `UNKNOWN`), the face shows the plain time-of-day scene.
+- **Lyra reacts:** she sleeps at night (moments wake her up, and at night the thought bubble is a dream), and
+  hunkers down in a loaf in rain, sleet and storms (no trot or bird then). Birds roost at night.
+
+Every phase × weather scene, rendered from the real assets: `docs/screenshots/scenes/<weather>.png` (dawn, day,
+dusk, night left to right), plus `moments_day.png` and `moments_rain.png`. DECISIONS.md has the full mapping.
 
 See DECISIONS.md for the design and implementation choices. `docs/screenshots/watch/` has captures from a real
 Pixel Watch 5.
@@ -34,14 +51,18 @@ The release build is never signed with the debug key.
 
 ## Regenerating the artwork
 
-Every bitmap is drawn by Catscape's own code (`reference/game.js`). The only exception is the new loaf, stretch and sleep poses in `tools/render/lyra_poses.mjs`, which are drawn with the game's `drawSprite`. Don't edit the PNG/WebP files by hand.
+Every bitmap is drawn by Catscape's own code (`reference/game.js`). The exceptions are the new loaf, stretch and sleep poses in `tools/render/lyra_poses.mjs`, which are drawn with the game's `drawSprite`, and the weather art (below). Don't edit the PNG/WebP files by hand.
 
 ```sh
 cd tools/render && npm install
 node render.mjs        # PNGs, glyphs, animation frames, docs/screenshots, Play art (uses Playwright Chromium)
 python3 make_webp.py   # packs frames into lossless animated WebP (Pillow)
 python3 make_store.py  # flattens the Play art into fastlane/metadata/android/en-GB/images/ (Pillow)
+python3 make_scenes.py # regenerates and checks the scene <Condition> blocks in watchface.xml
 ```
+
+The time-of-day skies, clouds, sun, rain, snow, lightning and fog are new art in `tools/render/weather_art.mjs`
+(the game has only a night sky), drawn the game's way: flat fills at 1× in its `lo` canvas, scaled ×6.
 
 To update the art from a newer Catscape, copy `public/game.js` and `public/index.html` from origin/main into
 `reference/` and re-run both commands.

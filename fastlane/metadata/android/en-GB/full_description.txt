@@ -1,4 +1,4 @@
-Lyra is a real cat, and the star of Catscape, a small pixel-art browser game about her great escape. This watch face puts her on a rooftop under the moon, with a big pixel-art digital clock and the date.
+Lyra is a real cat, and the star of Catscape, a small pixel-art browser game about her great escape. This watch face puts her on a rooftop, with a big pixel-art digital clock and the date, and her world follows your real time of day and weather.
 
 She breathes, blinks and flicks her tail. Tap the face for a random Lyra moment, and one plays by itself at the top of every minute while the screen is on:
 
@@ -8,6 +8,8 @@ She breathes, blinks and flicks her tail. Tap the face for a random Lyra moment,
 • Thought: a thought bubble: "Oopsie. Not sorry."
 • Stretch: a big play-bow stretch.
 • Loaf: she settles into a loaf and slow-blinks at you.
+
+Her sky follows the day: dawn, day, dusk and a moonlit night. With weather from your phone, it also shows clear skies, clouds, fog, rain, thunderstorms, snow and sleet. Lyra sleeps at night and hunkers down in a loaf when it rains. With no weather data, you get the plain time-of-day scene.
 
 Always-on (ambient) mode is mostly black: a grey time and date, and Lyra curled up asleep as a dim outline.
 
@@ -20,4 +22,4 @@ Good to know:
 • The date uses the game's pixel font, which has A–Z and 0–9 only, so day and month names with accents may show gaps.
 • No settings or complications.
 
-Privacy: the watch face contains no code, asks for no permissions, has no network access and collects no data.
+Privacy: the watch face contains no code, asks for no permissions, has no network access and collects no data. The weather comes from your watch's own weather service and is only drawn on the face.
