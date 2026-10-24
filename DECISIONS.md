@@ -104,3 +104,24 @@ and memory check, and art rendered from source. The differences are below.
 - 2026-10-23, poses update: installed on the watch again. `docs/screenshots/watch/tap_stretch.png` (stretch moment)
   and `ambient.png` (curled-up sleep) are real-watch captures. The watch dropped off Wi-Fi before a tap landed on
   the loaf, so the loaf is checked only in the render (`docs/screenshots/moment_loaf.png`).
+
+## Play release
+- **Signing:** a `release` signingConfig built from env vars (`CATSCAPE_KEYSTORE_FILE`, passwords, alias), used
+  only when they are set; otherwise the release build is unsigned. It used to fall back to the debug key, which
+  produced a debug-signed bundle, and Play rejects a bundle that also carries an upload signature ("multiple
+  certificate chains"). The Release workflow checks for exactly one signature block, by the upload key's alias,
+  with the keystore's certificate fingerprint.
+- **versionCode:** run number + 100 in CI (versionCode 1 was the manual first upload); 1 locally.
+- **Validation of the bundle:** the WFF validator takes only XML, so CI extracts `res/raw/watchface.xml` from the
+  AAB (raw resources are stored as is), confirms it matches the source and validates it. The memory-footprint
+  tool reads the AAB directly.
+- **Play track:** `internal`, status `draft` (Play accepts only drafts for an unpublished app). The Android
+  Publisher docs name Wear OS form-factor tracks `wear:<track>` with internal testing as `wear:qa`; it isn't
+  documented whether a Wear-only app uses those or the standard tracks, so the track is a workflow input, and
+  the preflight lists the app's real tracks.
+- **Store art:** square (unmasked) screenshots from the same compositor as `docs/screenshots`, scaled ×2
+  nearest-neighbour to 852 px; the icon (×16) and feature graphic (×4) are the game's sky, rooftops, Lyra and bird
+  drawn by its own code, with the face's Press Start 2P glyphs. Play wants 24-bit PNGs, so `make_store.py`
+  flattens the canvas RGBA output to RGB.
+- **Privacy:** no code, no permissions, no network (checked in the merged release manifest), so the policy says
+  nothing is collected. It's hosted on the public Catscape site because this repo is private.

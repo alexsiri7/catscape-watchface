@@ -1,0 +1,23 @@
+Lyra is a real cat, and the star of Catscape, a small pixel-art browser game about her great escape. This watch face puts her on a rooftop under the moon, with a big pixel-art digital clock and the date.
+
+She breathes, blinks and flicks her tail. Tap the face for a random Lyra moment, and one plays by itself at the top of every minute while the screen is on:
+
+• Trot: she trots off along the rooftops and comes back round.
+• Bird: a bird lands on the roof; she wiggles, pounces, and it gets away.
+• Mew: a "mew" bubble and two paw swipes.
+• Thought: a thought bubble: "Oopsie. Not sorry."
+• Stretch: a big play-bow stretch.
+• Loaf: she settles into a loaf and slow-blinks at you.
+
+Always-on (ambient) mode is mostly black: a grey time and date, and Lyra curled up asleep as a dim outline.
+
+All the art is drawn by the game's own code, at one watch-face pixel per screen pixel, so it stays crisp.
+
+Good to know:
+• Built with Watch Face Format v5, so it needs Wear OS 7 (API 37) or later.
+• It's designed for a 426 × 426 screen (Pixel Watch 5). Other screens get a scaled version, which can look slightly softer.
+• The time follows your watch's 12/24-hour setting.
+• The date uses the game's pixel font, which has A–Z and 0–9 only, so day and month names with accents may show gaps.
+• No settings or complications.
+
+Privacy: the watch face contains no code, asks for no permissions, has no network access and collects no data.

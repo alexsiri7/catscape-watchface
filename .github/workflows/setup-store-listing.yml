@@ -1,0 +1,41 @@
+name: Setup store listing
+
+# Pushes the listing text, icon, feature graphic and Wear OS screenshots in fastlane/metadata/android/
+# to Google Play (tools/play/upload_listing.py). Manual only; the app must already exist in Play Console.
+on:
+  workflow_dispatch:
+    inputs:
+      language:
+        description: Listing language (folder under fastlane/metadata/android/)
+        type: string
+        default: en-GB
+
+permissions:
+  contents: read
+
+jobs:
+  listing:
+    name: Upload listing to Play
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require the Doppler token
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          if [ -z "$DOPPLER_TOKEN" ]; then echo "::error::DOPPLER_TOKEN secret is not set."; exit 1; fi
+
+      - name: Fetch Play credentials from Doppler
+        uses: dopplerhq/secrets-fetch-action@v2.0.0
+        with:
+          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+          inject-env-vars: true
+
+      - name: Upload listing
+        env:
+          LISTING_LANGUAGE: ${{ inputs.language }}
+        run: |
+          pip install --quiet google-api-python-client google-auth
+          python3 tools/play/upload_listing.py

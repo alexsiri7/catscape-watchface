@@ -13,8 +13,9 @@
 //   watchface/src/main/res/drawable-nodpi/*.png    static layers, glyphs, preview
 //   tools/render/out/frames/<name>/NNNN.png + meta  animation frames (packed by make_webp.py)
 //   docs/screenshots/*.png                         composited renders of the face
+//   tools/render/out/store/*.png                   Play listing art (flattened into fastlane/ by make_store.py)
 //
-// Usage: (cd tools/render && npm install && node render.mjs && python3 make_webp.py)
+// Usage: (cd tools/render && npm install && node render.mjs && python3 make_webp.py && python3 make_store.py)
 
 import { chromium } from 'playwright';
 import fs from 'node:fs';
@@ -28,7 +29,8 @@ const REFDIR = path.join(ROOT, 'reference');
 const RES = path.join(ROOT, 'watchface/src/main/res/drawable-nodpi');
 const FRAMES = path.join(HERE, 'out/frames');
 const SHOTS = path.join(ROOT, 'docs/screenshots');
-for (const d of [RES, FRAMES, SHOTS]) fs.mkdirSync(d, { recursive: true });
+const STORE = path.join(HERE, 'out/store');
+for (const d of [RES, FRAMES, SHOTS, STORE]) fs.mkdirSync(d, { recursive: true });
 
 // ---- Layout (see DECISIONS.md). The face is 426x426 units = Pixel Watch 5 pixels, 1:1.
 // The scene is a 71x71 window of game pixels scaled x6 (exactly 426 px).
@@ -304,9 +306,10 @@ await animation('moment_stretch', evenTicks(144), null);
 await animation('moment_loaf', evenTicks(180), null);
 
 // ---- Screenshots: the face composited in WFF draw order (bg, idle Lyra, moment, time, date),
-// clipped to the round screen. Time 10:08, Thu 22 Oct 2026.
-async function shot(file, { ambient = false, idle = 0, moment = null, t = 0 } = {}) {
-  const b64 = await page.evaluate(({ ambient, idle, moment, t, box, TIME, DATE, AMB }) => {
+// clipped to the round screen (or, with square, unclipped and scaled up by an integer factor, for the
+// Play listing, which wants square Wear OS screenshots without the round mask). Time 10:08, Thu 22 Oct 2026.
+async function shot(file, { ambient = false, idle = 0, moment = null, t = 0, square = 0 } = {}) {
+  const b64 = await page.evaluate(({ ambient, idle, moment, t, box, TIME, DATE, AMB, square }) => {
     const o = document.createElement('canvas'); o.width = L.PX; o.height = L.PX;
     const g = o.getContext('2d'); g.imageSmoothingEnabled = false;
     g.fillStyle = '#000'; g.fillRect(0, 0, L.PX, L.PX);
@@ -324,11 +327,16 @@ async function shot(file, { ambient = false, idle = 0, moment = null, t = 0 } = 
       };
       text('10:08', { k: TIME.k, col: ambient ? AMB.time : TIME.col, shadow: !ambient }, TIME.box);
       text('THU 22 OCT', { k: DATE.k, col: ambient ? AMB.date : DATE.col, shadow: !ambient }, DATE.box);
+      if (square) {
+        const u = document.createElement('canvas'); u.width = u.height = L.PX * square;
+        const ug = u.getContext('2d'); ug.imageSmoothingEnabled = false; ug.drawImage(o, 0, 0, u.width, u.height);
+        return u.toDataURL('image/png').split(',')[1];
+      }
       g.globalCompositeOperation = 'destination-in'; g.beginPath(); g.arc(L.PX / 2, L.PX / 2, L.PX / 2, 0, Math.PI * 2); g.fill();
       g.globalCompositeOperation = 'destination-over'; g.fillStyle = '#000'; g.fillRect(0, 0, L.PX, L.PX);
       return o.toDataURL('image/png').split(',')[1];
     })();
-  }, { ambient, idle, moment, t, box, TIME, DATE, AMB });
+  }, { ambient, idle, moment, t, box, TIME, DATE, AMB, square });
   save(file, b64);
 }
 await page.evaluate(([bg, amb]) => { window.__bg = bg; window.__ambient = amb; },
@@ -342,6 +350,48 @@ await shot(path.join(SHOTS, 'moment_mew.png'), { moment: 'moment_mew', t: 30 });
 await shot(path.join(SHOTS, 'moment_thought.png'), { moment: 'moment_thought', t: 90 });
 await shot(path.join(SHOTS, 'moment_stretch.png'), { moment: 'moment_stretch', t: 60 });
 await shot(path.join(SHOTS, 'moment_loaf.png'), { moment: 'moment_loaf', t: 40 });
+
+// ---- Play listing art (out/store/, flattened to opaque RGB into fastlane/ by make_store.py).
+// Wear OS screenshots: the face as rendered above, square (no round mask), x2 nearest-neighbour (852 px).
+await shot(path.join(STORE, 'wear_1_active.png'), { square: 2 });
+await shot(path.join(STORE, 'wear_2_thought.png'), { moment: 'moment_thought', t: 90, square: 2 });
+await shot(path.join(STORE, 'wear_3_bird.png'), { moment: 'moment_bird', t: 136, square: 2 });
+await shot(path.join(STORE, 'wear_4_stretch.png'), { moment: 'moment_stretch', t: 60, square: 2 });
+await shot(path.join(STORE, 'wear_5_ambient.png'), { ambient: true, square: 2 });
+
+// Icon (512) and feature graphic (1024x500): the same game scene (drawNightSky, drawRooftops, Lyra,
+// BIRD), drawn at 1x into lo and scaled by an integer factor with smoothing off.
+const storeScene = (o) => page.evaluate((o) => {
+  const G = window.__G, c = G.ctx;
+  __clearLo(); G.frame = 30;
+  c.fillStyle = '#0b1030'; c.fillRect(0, 0, o.w, o.h);
+  c.setTransform(1, 0, 0, 1, o.sky[0], o.sky[1]); G.drawNightSky();
+  c.setTransform(1, 0, 0, 1, o.roof[0], o.roof[1]); G.drawRooftops(0); c.setTransform(1, 0, 0, 1, 0, 0);
+  if (o.bird) G.drawSprite(G.BIRD1, G.BIRD_PAL, o.bird[0], o.bird[1], true);
+  __lyra(o.lyra[0], o.lyra[1]);
+  const out = document.createElement('canvas'); out.width = o.w * o.k; out.height = o.h * o.k;
+  const g = out.getContext('2d'); g.imageSmoothingEnabled = false;
+  g.drawImage(G.lo, 0, 0, o.w, o.h, 0, 0, out.width, out.height);
+  window.__store = out;
+}, o);
+// Icon: x16, a 32x32 window. Lyra on the roof under the edge of the moon.
+await storeScene({ w: 32, h: 32, k: 16, sky: [-232, -24], roof: [-80, -102], lyra: [8, 17] });
+save(path.join(STORE, 'icon.png'), await page.evaluate(() => __store.toDataURL('image/png').split(',')[1]));
+// Feature graphic: x4, a 256x125 window, with the title in the game's font (Press Start 2P glyphs,
+// as on the face) and the round face itself on the right.
+await storeScene({ w: 256, h: 125, k: 4, sky: [-60, -8], roof: [-10, -34], lyra: [24, 97], bird: [52, 89] });
+save(path.join(STORE, 'feature_graphic.png'), await page.evaluate(async ({ TIME, DATE, active }) => {
+  const g = __store.getContext('2d'); g.imageSmoothingEnabled = false;
+  const text = (str, col, k, x, y) => [...str].forEach((ch, i) => g.drawImage(__glyph(ch, col, k, true), x + i * 8 * k, y));
+  text('CATSCAPE', TIME.col, 6, 40, 96);
+  text('WATCH FACE', DATE.col, 3, 40, 160);
+  const face = await new Promise(r => { const i = new Image(); i.onload = () => r(i); i.src = 'data:image/png;base64,' + active; });
+  // The scene's moon sits behind the face. A dark bezel ring, then the face clipped to its circle.
+  const cx = 1024 - 37 - 213, cy = 250;
+  g.fillStyle = '#05060f'; g.beginPath(); g.arc(cx, cy, 213 + 8, 0, Math.PI * 2); g.fill();
+  g.save(); g.beginPath(); g.arc(cx, cy, 213, 0, Math.PI * 2); g.clip(); g.drawImage(face, cx - 213, cy - 213); g.restore();
+  return __store.toDataURL('image/png').split(',')[1];
+}, { TIME, DATE, active: fs.readFileSync(path.join(SHOTS, 'active.png')).toString('base64') }));
 
 fs.writeFileSync(path.join(HERE, 'out/layout.json'), JSON.stringify({ PX, K, LO, OFF, HOME, LYRA_BOX_PX: box, TIME, DATE }, null, 2));
 await browser.close();
