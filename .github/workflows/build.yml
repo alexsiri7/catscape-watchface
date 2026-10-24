@@ -45,3 +45,15 @@ jobs:
         with:
           name: catscape-watchface-debug-apk
           path: watchface/build/outputs/apk/debug/watchface-debug.apk
+
+  unsafe-change-tests:
+    # The unsafe-change check itself runs from the base branch
+    # (pull_request_target), so a PR changing it is only tested here.
+    name: unsafe-change checker tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Unit tests (system python3 + PyYAML, as the check uses)
+        run: python3 -m unittest discover -s .github/unsafe-change
