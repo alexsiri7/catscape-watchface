@@ -2,7 +2,8 @@ name: Release
 
 # Builds the Play release: a bundle signed with the upload key from Doppler (shared/watchfaces), checked
 # (signature + upload-key fingerprint, WFF v5 validator, memory footprint), uploaded as an artifact and,
-# only when asked, uploaded to Google Play as a draft. See README.md "Releasing to Google Play".
+# only when asked, uploaded to Google Play: rolled out on wear:internal, a draft on other tracks (repository
+# variable PLAY_RELEASE_STATUS overrides it). See README.md "Releasing to Google Play".
 #
 # - Manual run: uploads to Play by default; untick "Upload to Google Play" to only produce the signed AAB.
 # - Tag push (v*): builds and uploads, unless the repository variable PLAY_UPLOAD_ON_TAG is "false"
@@ -12,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       play_upload:
-        description: Upload to Google Play as a draft (untick to only build the signed AAB)
+        description: Upload to Google Play and roll out (untick to only build the signed AAB)
         type: boolean
         default: true
       track:
@@ -35,6 +36,8 @@ env:
   AAB: watchface/build/outputs/bundle/release/watchface-release.aab
   PLAY_UPLOAD: ${{ (github.event_name == 'workflow_dispatch' && inputs.play_upload) || (github.event_name == 'push' && vars.PLAY_UPLOAD_ON_TAG != 'false') }}
   PLAY_TRACK: ${{ inputs.track || vars.PLAY_TRACK || 'wear:internal' }}
+  # Internal-track releases roll out straight away; other tracks stay drafts to promote in Play Console.
+  PLAY_RELEASE_STATUS: ${{ vars.PLAY_RELEASE_STATUS || ((inputs.track || vars.PLAY_TRACK || 'wear:internal') == 'wear:internal' && 'completed' || 'draft') }}
 
 jobs:
   release:
@@ -143,7 +146,7 @@ jobs:
             echo "### Catscape watch face release ${{ github.run_number }}"
             echo "- Signed AAB (versionCode $VERSION_CODE): artifact \`catscape-watchface-release-aab-${{ github.run_number }}\`"
             if [ "$PLAY_UPLOAD" = "true" ]; then
-              echo "- Play upload: on, track \`$PLAY_TRACK\`, status draft"
+              echo "- Play upload: on, track \`$PLAY_TRACK\`, status $PLAY_RELEASE_STATUS"
             else
               echo "- Play upload: **skipped** (not requested). The signed AAB is in the artifacts."
             fi
@@ -156,14 +159,14 @@ jobs:
           pip install --quiet google-api-python-client google-auth
           python3 tools/play/preflight.py
 
-      - name: Upload to Google Play (draft)
+      - name: Upload to Google Play
         if: env.PLAY_UPLOAD == 'true'
-        # The app is unpublished, so Play only accepts draft releases. No mappingFile: there is no code.
+        # Play accepts completed releases on the testing tracks while the app is unpublished. No mappingFile: there is no code.
         uses: r0adkll/upload-google-play@v1
         with:
           serviceAccountJsonPlainText: ${{ env.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: ${{ env.PACKAGE_NAME }}
           releaseFiles: ${{ env.AAB }}
           track: ${{ env.PLAY_TRACK }}
-          status: draft
+          status: ${{ env.PLAY_RELEASE_STATUS }}
           releaseName: ${{ env.VERSION_CODE }} (1.0.0)
