@@ -6,7 +6,7 @@ name: Release
 #
 # - Manual run: uploads to Play by default; untick "Upload to Google Play" to only produce the signed AAB.
 # - Tag push (v*): builds and uploads, unless the repository variable PLAY_UPLOAD_ON_TAG is "false"
-#   (track: repository variable PLAY_TRACK, default internal).
+#   (track: repository variable PLAY_TRACK, default wear:internal).
 # versionCode is the run number + 100 (versionCode 1 was the manual first upload).
 on:
   workflow_dispatch:
@@ -16,9 +16,10 @@ on:
         type: boolean
         default: true
       track:
-        description: Play track (internal, or wear:qa if the app uses the Wear OS form-factor track)
-        type: string
-        default: internal
+        description: Play track (the app has the Wear OS form factor, so releases go to the wear:* tracks)
+        type: choice
+        options: [wear:internal, wear:beta, wear:production]
+        default: wear:internal
   push:
     tags: ['v*']
 
@@ -33,7 +34,7 @@ env:
   PACKAGE_NAME: net.interstellarai.catscape
   AAB: watchface/build/outputs/bundle/release/watchface-release.aab
   PLAY_UPLOAD: ${{ (github.event_name == 'workflow_dispatch' && inputs.play_upload) || (github.event_name == 'push' && vars.PLAY_UPLOAD_ON_TAG != 'false') }}
-  PLAY_TRACK: ${{ inputs.track || vars.PLAY_TRACK || 'internal' }}
+  PLAY_TRACK: ${{ inputs.track || vars.PLAY_TRACK || 'wear:internal' }}
 
 jobs:
   release:

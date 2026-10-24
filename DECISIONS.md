@@ -115,10 +115,10 @@ and memory check, and art rendered from source. The differences are below.
 - **Validation of the bundle:** the WFF validator takes only XML, so CI extracts `res/raw/watchface.xml` from the
   AAB (raw resources are stored as is), confirms it matches the source and validates it. The memory-footprint
   tool reads the AAB directly.
-- **Play track:** `internal`, status `draft` (Play accepts only drafts for an unpublished app). The Android
-  Publisher docs name Wear OS form-factor tracks `wear:<track>` with internal testing as `wear:qa`; it isn't
-  documented whether a Wear-only app uses those or the standard tracks, so the track is a workflow input, and
-  the preflight lists the app's real tracks.
+- **Play track:** `wear:internal`, status `draft` (Play accepts only drafts for an unpublished app). The app
+  has the Wear OS form factor enabled in Play Console, so its releases go to the Wear form-factor tracks
+  (`wear:internal`, `wear:beta`, `wear:production`), not the standard ones; the manual versionCode 1 is on
+  `wear:internal`. The track is a workflow input, and the preflight lists the app's real tracks.
 - **Store art:** square (unmasked) screenshots from the same compositor as `docs/screenshots`, scaled ×2
   nearest-neighbour to 852 px; the icon (×16) and feature graphic (×4) are the game's sky, rooftops, Lyra and bird
   drawn by its own code, with the face's Press Start 2P glyphs. Play wants 24-bit PNGs, so `make_store.py`
