@@ -5,7 +5,7 @@
   game's own code (reference/game.js) at 1x and scales it x6 (scene) or x7/x3 (Press Start 2P glyphs)
   with nearest-neighbour; the time-of-day skies and weather are new art in the same style
   (tools/render/weather_art.mjs). Box coordinates match tools/render/out/layout.json.
-  Draw order: sky bands + rooftops -> sun/moon/stars -> clouds -> idle Lyra -> Lyra moments ->
+  Draw order: sky bands + rooftops -> sun/moon/stars -> clouds -> umbrella (rain) -> idle Lyra -> Lyra moments ->
   rain/snow/fog -> time -> date. The scene blocks are generated and checked by tools/render/make_scenes.py
   from the time of day ([HOUR_0_23], or WEATHER.IS_DAY / HOURS.1.IS_DAY) and WEATHER.CONDITION.
 -->
@@ -302,6 +302,21 @@
           </Compare>
         </Condition>
       </Group>
+      <!-- Lyra's umbrella, behind her, in rain, heavy rain, storms and sleet (every time of day). -->
+      <Group name="umbrella" x="0" y="0" width="426" height="426">
+        <Condition>
+          <Expressions>
+            <Expression name="umbrella0"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && [WEATHER.HOURS.1.IS_AVAILABLE]) && ([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12))]]></Expression>
+            <Expression name="umbrella1"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && !([WEATHER.HOURS.1.IS_AVAILABLE])) && ([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12))]]></Expression>
+          </Expressions>
+          <Compare expression="umbrella0">
+            <PartImage name="umbrella_sun" x="150" y="264" width="138" height="120"><Image resource="umbrella" /></PartImage>
+          </Compare>
+          <Compare expression="umbrella1">
+            <PartImage name="umbrella_daynight" x="150" y="264" width="138" height="120"><Image resource="umbrella" /></PartImage>
+          </Compare>
+        </Condition>
+      </Group>
       <!-- Lyra idle: asleep at night, hunkered in a loaf in rain/sleet/storms, else standing. -->
       <Group name="idle" x="0" y="0" width="426" height="426">
         <Condition>
@@ -355,10 +370,12 @@
             <Expression name="moments7"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && [WEATHER.HOURS.1.IS_AVAILABLE]) && (([WEATHER.IS_DAY] && [WEATHER.HOURS.1.IS_DAY]) && ([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
             <Expression name="moments8"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && [WEATHER.HOURS.1.IS_AVAILABLE]) && (([WEATHER.IS_DAY] && !([WEATHER.HOURS.1.IS_DAY])) && !([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
             <Expression name="moments9"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && [WEATHER.HOURS.1.IS_AVAILABLE]) && (([WEATHER.IS_DAY] && !([WEATHER.HOURS.1.IS_DAY])) && ([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
-            <Expression name="moments10"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && [WEATHER.HOURS.1.IS_AVAILABLE]) && (!([WEATHER.IS_DAY]) && !([WEATHER.HOURS.1.IS_DAY])))]]></Expression>
-            <Expression name="moments11"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && !([WEATHER.HOURS.1.IS_AVAILABLE])) && ([WEATHER.IS_DAY] && !([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
-            <Expression name="moments12"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && !([WEATHER.HOURS.1.IS_AVAILABLE])) && ([WEATHER.IS_DAY] && ([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
-            <Expression name="moments13"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && !([WEATHER.HOURS.1.IS_AVAILABLE])) && !([WEATHER.IS_DAY]))]]></Expression>
+            <Expression name="moments10"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && [WEATHER.HOURS.1.IS_AVAILABLE]) && ((!([WEATHER.IS_DAY]) && !([WEATHER.HOURS.1.IS_DAY])) && !([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
+            <Expression name="moments11"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && [WEATHER.HOURS.1.IS_AVAILABLE]) && ((!([WEATHER.IS_DAY]) && !([WEATHER.HOURS.1.IS_DAY])) && ([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
+            <Expression name="moments12"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && !([WEATHER.HOURS.1.IS_AVAILABLE])) && ([WEATHER.IS_DAY] && !([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
+            <Expression name="moments13"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && !([WEATHER.HOURS.1.IS_AVAILABLE])) && ([WEATHER.IS_DAY] && ([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
+            <Expression name="moments14"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && !([WEATHER.HOURS.1.IS_AVAILABLE])) && (!([WEATHER.IS_DAY]) && !([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
+            <Expression name="moments15"><![CDATA[((([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])) && !([WEATHER.HOURS.1.IS_AVAILABLE])) && (!([WEATHER.IS_DAY]) && ([WEATHER.CONDITION] == 4 || [WEATHER.CONDITION] == 6 || [WEATHER.CONDITION] == 9 || [WEATHER.CONDITION] == 10 || [WEATHER.CONDITION] == 12)))]]></Expression>
           </Expressions>
           <Compare expression="moments0">
             <PartAnimatedImage name="moments_dawn_clock" x="0" y="0" width="426" height="426">
@@ -491,6 +508,16 @@
         </PartAnimatedImage>
           </Compare>
           <Compare expression="moments11">
+            <PartAnimatedImage name="moments_night_wet_sun" x="0" y="0" width="426" height="426">
+          <AnimationController play="TAP ON_NEXT_MINUTE" loopCount="1" beforePlaying="HIDE" afterPlaying="HIDE" />
+          <AnimatedImages change="TAP ON_NEXT_MINUTE" changeDirection="RANDOM">
+            <AnimatedImage resource="m_night_wet_mew" format="WEBP" />
+            <AnimatedImage resource="m_night_wet_thought" format="WEBP" />
+            <AnimatedImage resource="m_night_wet_stretch" format="WEBP" />
+          </AnimatedImages>
+        </PartAnimatedImage>
+          </Compare>
+          <Compare expression="moments12">
             <PartAnimatedImage name="moments_day_daynight" x="0" y="0" width="426" height="426">
           <AnimationController play="TAP ON_NEXT_MINUTE" loopCount="1" beforePlaying="HIDE" afterPlaying="HIDE" />
           <AnimatedImages change="TAP ON_NEXT_MINUTE" changeDirection="RANDOM">
@@ -503,7 +530,7 @@
           </AnimatedImages>
         </PartAnimatedImage>
           </Compare>
-          <Compare expression="moments12">
+          <Compare expression="moments13">
             <PartAnimatedImage name="moments_day_wet_daynight" x="0" y="0" width="426" height="426">
           <AnimationController play="TAP ON_NEXT_MINUTE" loopCount="1" beforePlaying="HIDE" afterPlaying="HIDE" />
           <AnimatedImages change="TAP ON_NEXT_MINUTE" changeDirection="RANDOM">
@@ -513,7 +540,7 @@
           </AnimatedImages>
         </PartAnimatedImage>
           </Compare>
-          <Compare expression="moments13">
+          <Compare expression="moments14">
             <PartAnimatedImage name="moments_night_daynight" x="0" y="0" width="426" height="426">
           <AnimationController play="TAP ON_NEXT_MINUTE" loopCount="1" beforePlaying="HIDE" afterPlaying="HIDE" />
           <AnimatedImages change="TAP ON_NEXT_MINUTE" changeDirection="RANDOM">
@@ -521,6 +548,16 @@
             <AnimatedImage resource="m_night_mew" format="WEBP" />
             <AnimatedImage resource="m_night_thought" format="WEBP" />
             <AnimatedImage resource="m_night_stretch" format="WEBP" />
+          </AnimatedImages>
+        </PartAnimatedImage>
+          </Compare>
+          <Compare expression="moments15">
+            <PartAnimatedImage name="moments_night_wet_daynight" x="0" y="0" width="426" height="426">
+          <AnimationController play="TAP ON_NEXT_MINUTE" loopCount="1" beforePlaying="HIDE" afterPlaying="HIDE" />
+          <AnimatedImages change="TAP ON_NEXT_MINUTE" changeDirection="RANDOM">
+            <AnimatedImage resource="m_night_wet_mew" format="WEBP" />
+            <AnimatedImage resource="m_night_wet_thought" format="WEBP" />
+            <AnimatedImage resource="m_night_wet_stretch" format="WEBP" />
           </AnimatedImages>
         </PartAnimatedImage>
           </Compare>

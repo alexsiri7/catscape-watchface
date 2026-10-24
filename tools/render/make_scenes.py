@@ -50,12 +50,13 @@ CONDITIONS = {
 WEATHERS = ["none", "clear", "partly", "cloudy", "fog", "rain", "heavyrain", "storm", "snow", "heavysnow", "sleet"]
 SKY_VISIBLE = {"none", "clear", "partly"}               # sun / moon / stars show
 DECK = {"cloudy", "rain", "heavyrain", "snow", "heavysnow", "sleet"}  # overcast cloud deck
-WET = {"rain", "heavyrain", "storm", "sleet"}           # Lyra hunkers down in a loaf
+WET = {"rain", "heavyrain", "storm", "sleet"}           # under the umbrella: loaf by day, asleep at night
 PRECIP = {"rain": ["wx_rain"], "heavyrain": ["wx_heavyrain"], "storm": ["wx_heavyrain", "wx_bolt"],
           "snow": ["wx_snow"], "heavysnow": ["wx_heavysnow"], "sleet": ["wx_sleet"]}
 MOMENTS_DRY = ["trot", "bird", "mew", "thought", "stretch", "loaf"]
 MOMENTS_WET = ["mew", "thought", "stretch"]                 # stays put: no trot, no bird in the rain
 MOMENTS_NIGHT = ["trot", "mew", "thought", "stretch"]       # wakes up and back to sleep; birds roost
+MOMENTS_NIGHT_WET = ["mew", "thought", "stretch"]           # asleep under the umbrella: no trot in the rain
 
 
 def avail(v):
@@ -77,13 +78,13 @@ def weather_of(v):
 
 
 def moment_set(phase, weather):
-    if phase == "night":
-        return "night"
+    """The wet sets (every phase) are rendered under the umbrella: their patch over Lyra's spot repaints it."""
     return f"{phase}_wet" if weather in WET else phase
 
 
 def moments_of(mset):
-    names = MOMENTS_NIGHT if mset == "night" else MOMENTS_WET if mset.endswith("_wet") else MOMENTS_DRY
+    names = (MOMENTS_NIGHT_WET if mset == "night_wet" else MOMENTS_NIGHT if mset == "night"
+             else MOMENTS_WET if mset.endswith("_wet") else MOMENTS_DRY)
     return [f"m_{mset}_{n}" for n in names]
 
 
@@ -96,6 +97,7 @@ def expected(v):
         "background": [f"bg_{p}"],
         "sky": [f"sky_{p}"] if w in SKY_VISIBLE else [],
         "clouds": clouds,
+        "umbrella": ["umbrella"] if w in WET else [],
         "idle": ["lyra_sleep" if p == "night" else "lyra_loaf" if w in WET else "lyra_idle"],
         "moments": moments_of(moment_set(p, w)),
         "weather": PRECIP.get(w, []) + ([f"fog_{p}"] if w == "fog" else []),
@@ -143,6 +145,7 @@ FULL = 'x="0" y="0" width="426" height="426"'
 IDLE_BOX = 'x="138" y="282" width="156" height="108"'
 PRECIP_BOX = 'x="0" y="0" width="426" height="384"'
 BOLT_BOX = 'x="330" y="228" width="60" height="108"'
+UMBRELLA_BOX = 'x="150" y="264" width="138" height="120"'  # weather_art.mjs UMBRELLA: lo (25, 44), 23x20, x6
 
 
 def image(name, res, box=FULL):
@@ -186,6 +189,7 @@ LAYERS = [
     ("background", "Sky bands and rooftops for the time of day."),
     ("sky", "Sun, or moon and stars, unless clouds, fog or precipitation hide them."),
     ("clouds", "Partly cloudy puffs, the overcast deck, or the dark thunderstorm deck."),
+    ("umbrella", "Lyra's umbrella, behind her, in rain, heavy rain, storms and sleet (every time of day)."),
     ("idle", "Lyra idle: asleep at night, hunkered in a loaf in rain/sleet/storms, else standing."),
     ("moments", "Lyra moments (tap, and one every minute), drawn over this phase's sky."),
     ("weather", "Rain, snow, sleet, lightning and fog, in front of Lyra and behind the clock."),
@@ -199,6 +203,8 @@ def parts(layer, res, tag):
     for r in res:
         if r.startswith("lyra_"):
             out.append(anim(f"{r}_{tag}", r, IDLE_BOX))
+        elif r == "umbrella":
+            out.append(image(f"{r}_{tag}", r, UMBRELLA_BOX))
         elif r.startswith("wx_"):
             out.append(anim(f"{r}_{tag}", r, BOLT_BOX if r == "wx_bolt" else PRECIP_BOX))
         else:
@@ -270,6 +276,30 @@ def taken(code, srcs, v, strict):
     return bool(eval(code, {}, {"v": v}))
 
 
+# The umbrella (issue #8), checked from what the XML draws, independently of the reference model above
+# (so a wrong WET set or table can't make the check agree with itself).
+RAIN_CODES = {4, 6, 9, 10, 12}                     # HEAVY_RAIN, RAIN, THUNDERSTORM, SLEET, LIGHT_RAIN
+SHELTERED = {"wx_rain", "wx_heavyrain", "wx_sleet"}  # rain that stops on the canopy (weather_art.mjs)
+
+
+def umbrella_errors(v, drawn, umbrella_scenes):
+    rain = avail(v) and v["WEATHER.CONDITION"] in RAIN_CODES
+    shown = drawn["umbrella"] == ["umbrella"]
+    errs = []
+    if shown != rain:
+        errs.append(f"umbrella {'shown' if shown else 'missing'} for {v}")
+    if SHELTERED & set(drawn["weather"]) and not shown:
+        errs.append(f"rain clipped to the canopy drawn without the umbrella for {v}")
+    # Moments repaint Lyra's spot: under the umbrella they must be the *_wet sets, whose patch repaints
+    # the umbrella too (render.mjs MOMENT_SETS umbrella: true), and those sets never show without it.
+    wet_moments = all("_wet_" in r for r in drawn["moments"])
+    if drawn["moments"] and (wet_moments != shown or any("_wet_" in r for r in drawn["moments"]) != wet_moments):
+        errs.append(f"moments {drawn['moments']} with umbrella {'shown' if shown else 'hidden'} for {v}")
+    if shown:
+        umbrella_scenes.add((phase_of(v), weather_of(v)))
+    return errs
+
+
 def check():
     src = XML.read_text()
     errors = []
@@ -294,12 +324,14 @@ def check():
     resources = set()
     combos = 0
     seen = {}
+    umbrella_scenes = set()
     for strict, hour, av, err, day, f1, d1, cnd in itertools.product((False, True), range(24), *[(False, True)] * 5, range(17)):
         v = {"HOUR_0_23": hour, "WEATHER.IS_AVAILABLE": av, "WEATHER.IS_ERROR": err, "WEATHER.IS_DAY": day,
              "WEATHER.HOURS.1.IS_AVAILABLE": f1, "WEATHER.HOURS.1.IS_DAY": d1, "WEATHER.CONDITION": cnd}
         combos += 1
         exp = expected(v)
         seen.setdefault((phase_of(v), weather_of(v)), 0)
+        drawn = {}
         for name, want in exp.items():
             branches, default = groups[name]
             hits = [node for code, srcs, node in branches if taken(code, srcs, v, strict)]
@@ -308,13 +340,18 @@ def check():
             node = hits[0] if hits else default
             got = [] if node is None else [el.get("resource") for el in node.iter() if el.get("resource")]
             resources.update(got)
+            drawn[name] = got
             if got != want:
                 errors.append(f"{name}: got {got}, want {want} for {v}")
+        errors += umbrella_errors(v, drawn, umbrella_scenes)
         if len(errors) > 20:
             break
     missing = [r for r in sorted(resources) if not list(RES.glob(r + ".*"))]
     if missing:
         errors.append(f"missing drawables: {missing}")
+    want_umbrella = {(p, w) for p in PHASES for w in ("rain", "heavyrain", "storm", "sleet")}
+    if umbrella_scenes != want_umbrella:
+        errors.append(f"umbrella scenes {sorted(umbrella_scenes)} != every phase x rain-type weather")
     if len(seen) != len(PHASES) * len(WEATHERS):
         errors.append(f"only {len(seen)} of {len(PHASES) * len(WEATHERS)} phase x weather scenes reachable")
     if errors:

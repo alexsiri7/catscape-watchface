@@ -81,7 +81,7 @@ if (!await page.evaluate(() => document.fonts.check('8px "Press Start 2P"') && d
 
 // ---- weather_art.mjs, loaded into the page as window.WX (it draws with the same lo canvas context).
 await page.addScriptTag({ content: 'window.WX = (() => {' + fs.readFileSync(path.join(HERE, 'weather_art.mjs'), 'utf8').replace(/^export /gm, '') +
-  '\nreturn { PHASES, CLOUDS, drawBands, drawPartlyClouds, drawDeck, drawSun, PRECIP, drawPrecip, BOLT_BOX, drawBolt, drawFog }; })();' });
+  '\nreturn { PHASES, CLOUDS, drawBands, drawPartlyClouds, drawDeck, drawSun, UMBRELLA, drawUmbrella, PRECIP, drawPrecip, BOLT_BOX, drawBolt, drawFog }; })();' });
 
 // ---- In-page helpers
 await page.evaluate((L) => {
@@ -196,6 +196,11 @@ for (const p of PHASE_NAMES) {
   await layer(`cloud_storm_${p}`, () => { __clearLo(); WX.drawDeck(window.__G.ctx, __P, true); __blit(); });
   await layer(`fog_${p}`, () => { __clearLo(); WX.drawFog(window.__G.ctx, __P); __blit(); });
 }
+// The umbrella (rain-type weather, every phase): one small layer cropped to its own box, shared by all
+// four phases, drawn behind Lyra (between the clouds and idle Lyra).
+const UMB_BOX = [WX.UMBRELLA.x, WX.UMBRELLA.y, WX.UMBRELLA.rows[0].length, WX.UMBRELLA.rows.length];
+await page.evaluate(() => { __clearLo(); WX.drawUmbrella(window.__G.ctx); __blit(); });
+save(path.join(RES, 'umbrella.png'), await page.evaluate((b) => __png(__pxBox(b)), UMB_BOX));
 
 // ---- Ambient: only the roofs' 1-px top edges (#1c1c34, the game's own roof highlight) on black,
 // then Lyra curled up asleep (new 'sleep' pose, lyra_poses.mjs) as a dim outline.
@@ -256,7 +261,13 @@ await page.evaluate(({ HOME, LYRA_BOX }) => {
   // Background patch over Lyra's idle spot so the idle layer underneath never shows during a moment:
   // the phase's flat sky band and its roof, which is all bg_<phase> has there (no layer above the
   // background reaches into LYRA_BOX, see weather_art.mjs).
-  const homePatch = (o) => { c().save(); c().beginPath(); c().rect(...LYRA_BOX); c().clip(); __bands(o.phase); __roofsP(o.phase); c().restore(); };
+  // In rain-type weather (o.umbrella) the umbrella layer reaches into that box too, so the wet moment
+  // sets repaint the umbrella's part of it as well, inside the same clip (it costs no extra frame area).
+  const homePatch = (o) => {
+    c().save(); c().beginPath(); c().rect(...LYRA_BOX); c().clip();
+    __bands(o.phase); __roofsP(o.phase); if (o.umbrella) WX.drawUmbrella(c());
+    c().restore();
+  };
   const begin = (o) => { __clearLo(); homePatch(o); };
   const birdSpr = (t) => ((t >> 2) & 1) ? G.BIRD2 : G.BIRD3;
   const lerp = (a, b, k) => a + (b - a) * Math.max(0, Math.min(1, k));
@@ -380,20 +391,23 @@ for (const [name, list] of Object.entries(IDLES)) await animation(name, 'idle', 
 // Moments: one set per phase sky (and a wet set by day, where she starts from her loaf). The sets
 // and which shows when are in make_scenes.py (MOMENTS_*); names are m_<set>_<moment>.
 const MOMENT_TICKS = { trot: 176, bird: 240, mew: 120, thought: 180, stretch: 144, loaf: 180 };
+// The wet sets (rain, heavy rain, storm, sleet) are under the umbrella, which their patch repaints;
+// night_wet is the night set in the rain: asleep under the umbrella, and no trot in the rain.
 const MOMENT_SETS = {
   night: { phase: 'night', rest: 'sleep', moments: ['trot', 'mew', 'thought', 'stretch'] },
   dawn: { phase: 'dawn', rest: null, moments: ['trot', 'bird', 'mew', 'thought', 'stretch', 'loaf'] },
   day: { phase: 'day', rest: null, moments: ['trot', 'bird', 'mew', 'thought', 'stretch', 'loaf'] },
   dusk: { phase: 'dusk', rest: null, moments: ['trot', 'bird', 'mew', 'thought', 'stretch', 'loaf'] },
-  dawn_wet: { phase: 'dawn', rest: 'loaf', moments: ['mew', 'thought', 'stretch'] },
-  day_wet: { phase: 'day', rest: 'loaf', moments: ['mew', 'thought', 'stretch'] },
-  dusk_wet: { phase: 'dusk', rest: 'loaf', moments: ['mew', 'thought', 'stretch'] },
+  dawn_wet: { phase: 'dawn', rest: 'loaf', umbrella: true, moments: ['mew', 'thought', 'stretch'] },
+  day_wet: { phase: 'day', rest: 'loaf', umbrella: true, moments: ['mew', 'thought', 'stretch'] },
+  dusk_wet: { phase: 'dusk', rest: 'loaf', umbrella: true, moments: ['mew', 'thought', 'stretch'] },
+  night_wet: { phase: 'night', rest: 'sleep', umbrella: true, moments: ['mew', 'thought', 'stretch'] },
 };
-for (const [set, { phase, rest, moments }] of Object.entries(MOMENT_SETS)) {
+for (const [set, { phase, rest, umbrella = false, moments }] of Object.entries(MOMENT_SETS)) {
   for (const m of moments) {
     const inner = 'moment_' + m, len = MOMENT_TICKS[m];
-    if (!rest || m === 'thought') await animation(`m_${set}_${m}`, inner, { phase, rest }, evenTicks(len), null);
-    else await animation(`m_${set}_${m}`, 'wrapped', { phase, rest, inner, len }, evenTicks(len + 24), null);
+    if (!rest || m === 'thought') await animation(`m_${set}_${m}`, inner, { phase, rest, umbrella }, evenTicks(len), null);
+    else await animation(`m_${set}_${m}`, 'wrapped', { phase, rest, umbrella, inner, len }, evenTicks(len + 24), null);
   }
 }
 
@@ -406,7 +420,7 @@ const boltBox = await page.evaluate((b) => __pxBox(b), WX.BOLT_BOX);
 await animation('wx_bolt', 'bolt', {}, [[0, 3600], [1, 70], [2, 90], [3, 70], [4, 1200]], boltBox, null);
 
 // ---- Screenshots: the face composited in WFF draw order from the real layer PNGs and animation
-// frames (bg, sky, clouds, idle Lyra, moment, weather, time, date), clipped to the round screen (or,
+// frames (bg, sky, clouds, umbrella, idle Lyra, moment, weather, time, date), clipped to the round screen (or,
 // with square, unclipped and scaled up by an integer factor, for the Play listing, which wants square
 // Wear OS screenshots without the round mask). Time 10:08, Thu 22 Oct 2026. Which layers a phase x
 // weather scene uses is make_scenes.py's table, mirrored here.
@@ -414,6 +428,7 @@ const SKY_VISIBLE = new Set(['none', 'clear', 'partly']);
 const DECK = new Set(['cloudy', 'rain', 'heavyrain', 'snow', 'heavysnow', 'sleet']);
 const WET = new Set(['rain', 'heavyrain', 'storm', 'sleet']);
 const PRECIP_RES = { rain: ['wx_rain'], heavyrain: ['wx_heavyrain'], storm: ['wx_heavyrain', 'wx_bolt'], snow: ['wx_snow'], heavysnow: ['wx_heavysnow'], sleet: ['wx_sleet'] };
+const umbAt = (await page.evaluate((b) => __pxBox(b), UMB_BOX)).slice(0, 2);
 const resPng = (name) => fs.readFileSync(path.join(RES, name + '.png')).toString('base64');
 const frame = (name, i) => {
   const meta = JSON.parse(fs.readFileSync(path.join(FRAMES, name, 'meta.json'), 'utf8'));
@@ -424,10 +439,11 @@ function sceneLayers({ phase = 'night', weather = 'none', moment = null, t = 0, 
   if (SKY_VISIBLE.has(weather)) L.push({ b64: resPng(`sky_${phase}`), at: [0, 0] });
   const cloud = weather === 'partly' ? 'partly' : DECK.has(weather) ? 'deck' : weather === 'storm' ? 'storm' : null;
   if (cloud) L.push({ b64: resPng(`cloud_${cloud}_${phase}`), at: [0, 0] });
+  if (WET.has(weather)) L.push({ b64: resPng('umbrella'), at: umbAt });
   const idle = phase === 'night' ? 'lyra_sleep' : WET.has(weather) ? 'lyra_loaf' : 'lyra_idle';
   L.push(frame(idle, idleFrame));
   if (moment) {
-    const set = phase === 'night' ? 'night' : WET.has(weather) ? `${phase}_wet` : phase;
+    const set = WET.has(weather) ? `${phase}_wet` : phase;
     L.push(frame(`m_${set}_${moment}`, Math.round(t / STEP)));
   }
   for (const r of PRECIP_RES[weather] || []) L.push(frame(r, r === 'wx_bolt' ? 1 : 2));
@@ -484,6 +500,7 @@ const MOMENT_T = { trot: 40, bird: 136, mew: 30, thought: 90, stretch: 60, loaf:
 for (const [m, t] of Object.entries(MOMENT_T)) await shot(path.join(SHOTS, `moment_${m}.png`), { phase: 'day', weather: 'clear', moment: m, t });
 await sheet(path.join(SHOTS, 'scenes', 'moments_day.png'), [['trot', 40], ['bird', 136], ['mew', 30], ['thought', 90], ['stretch', 60], ['loaf', 40]].map(([m, t]) => ({ phase: 'day', weather: 'partly', moment: m, t })));
 await sheet(path.join(SHOTS, 'scenes', 'moments_rain.png'), [['mew', 42], ['thought', 90], ['stretch', 72]].map(([m, t]) => ({ phase: 'dusk', weather: 'rain', moment: m, t })));
+await sheet(path.join(SHOTS, 'scenes', 'moments_rain_night.png'), [['mew', 42], ['thought', 90], ['stretch', 72]].map(([m, t]) => ({ phase: 'night', weather: 'heavyrain', moment: m, t })));
 
 // ---- Play listing art (out/store/, flattened to opaque RGB into fastlane/ by make_store.py).
 // Wear OS screenshots: the face as rendered above, square (no round mask), x2 nearest-neighbour (852 px).

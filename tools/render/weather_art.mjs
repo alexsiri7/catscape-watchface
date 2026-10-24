@@ -5,7 +5,8 @@
 //
 // All coordinates are lo pixels of the face's 71x71 window (see render.mjs "Layout"). Nothing here
 // may touch LYRA_BOX (lo x 23..48, y 47..64) except the sky band and roof that render.mjs's moment
-// patch repaints, because the moments repaint only band + roof over Lyra's idle spot.
+// patch repaints, because the moments repaint only band + roof over Lyra's idle spot. The one
+// exception is the rain umbrella, which the wet moment sets' patch repaints as well (see UMBRELLA).
 
 // ---- Time-of-day phases. `bands` are the visible sky bands, top to bottom, at the game's band
 // height (22 px, offset so the boundaries fall at lo y 3, 25, 47, 69 like the night sky's).
@@ -96,6 +97,39 @@ export function drawSun(c, phase) {
   c.fillStyle = rim; c.fillRect(48, 52, 8, 1); c.fillRect(63, 50, 8, 1); c.fillRect(50, 47, 4, 1);
 }
 
+// ---- Umbrella (issue #8): in rain, heavy rain, storms and sleet Lyra shelters under a small umbrella
+// planted in the roof, loafing under it by day and asleep under it at night. One sprite in the game's
+// drawSprite format (rows of palette letters, '.' transparent), drawn 1x at lo (UMBRELLA.x, .y): a
+// scalloped dome in the game's teal (its #6cc4bc / #4aa39c / #2f6f6b), light on the upper left, dark
+// ribs and rim, the game's #20121e for the tip and its brown #5a3a2a for the shaft, which goes down
+// behind Lyra into the roof. The canopy spans lo x 25..47 over her idle spot; its rim points stop at
+// lo y 53, above standing Lyra's ears (y 55), so every moment fits under it.
+export const UMBRELLA = {
+  x: 25, y: 44,
+  pal: { l: '#6cc4bc', b: '#4aa39c', d: '#2f6f6b', k: '#20121e', s: '#5a3a2a' },
+  rows: [
+    '...........k...........',
+    '........llbbbbd........',
+    '......llbbbbbbbbd......',
+    '....llbbbbbbbbbbbbd....',
+    '...llbbbbbbbbbbbbbbd...',
+    '..llbbbbbdbdbdbbbbbbd..',
+    '.llbbbbbdbbdbbdbbbbbbd.',
+    'llbbbbbdbbbdbbbdbbbbbbd',
+    'dd...ddd..ddd..ddd...dd',
+    'd.....d....d....d.....d',
+    ...Array(10).fill('...........s...........'),  // shaft, lo y 54..63, down to the roof
+  ],
+};
+export function drawUmbrella(c) {
+  const { x, y, pal, rows } = UMBRELLA;
+  rows.forEach((row, r) => [...row].forEach((ch, i) => { if (ch !== '.') { c.fillStyle = pal[ch]; c.fillRect(x + i, y + r, 1, 1); } }));
+}
+// The canopy's top surface: for each lo column it covers, the first row of the sprite there. Rain
+// stops on it (nothing falls through the umbrella onto Lyra) and splashes back up off it.
+const CANOPY_TOP = new Map();
+UMBRELLA.rows.forEach((row, r) => [...row].forEach((ch, i) => { if (ch !== '.' && !CANOPY_TOP.has(UMBRELLA.x + i)) CANOPY_TOP.set(UMBRELLA.x + i, UMBRELLA.y + r); }));
+
 // ---- Precipitation. Patterns repeat every PERIOD lo rows; frame f is the pattern shifted down by
 // f * PERIOD / frames, so the loop is seamless. Seeded, so renders are reproducible.
 const PERIOD = 72;
@@ -110,26 +144,47 @@ function fall(c, list, shift, draw) {
 }
 const RAIN = { light: drops(11, 22), heavy: drops(23, 48) };
 const SNOW = { light: drops(37, 26), heavy: drops(41, 52) };
+// Rain, heavy rain and sleet are only ever shown with the umbrella (make_scenes.py checks this), so
+// they are `sheltered`: drops stop on the canopy's top surface, splash back up off it for two frames
+// (a pixel either side, then two pixels further out and higher), and water drips off the two outer rim
+// points to the roof. Under the canopy, over Lyra, nothing falls. Snow is never sheltered.
 export const PRECIP = {
-  rain:      { frames: 8, ms: 70 },
-  heavyrain: { frames: 8, ms: 60 },
+  rain:      { frames: 8, ms: 70, sheltered: true },
+  heavyrain: { frames: 8, ms: 60, sheltered: true },
   snow:      { frames: 12, ms: 160 },
   heavysnow: { frames: 12, ms: 130 },
-  sleet:     { frames: 8, ms: 90 },
+  sleet:     { frames: 8, ms: 90, sheltered: true },
 };
+const DRIP = [[54, 1], [54, 2], [55, 2], [57, 2], [60, 2], [63, 1], null, null];  // (y, h) per 1/8 of the loop
 export function drawPrecip(c, kind, f) {
-  const { frames } = PRECIP[kind];
-  const clip = (x, y, w, h) => { const y0 = Math.max(0, y), y1 = Math.min(BOTTOM, y + h); if (y1 > y0) c.fillRect(x, y0, w, y1 - y0); };
-  const streaks = (list, len, col) => { c.fillStyle = col; fall(c, list, f * PERIOD / frames, (x, y) => clip(x, y, 1, len)); };
+  const { frames, sheltered } = PRECIP[kind], step = PERIOD / frames;
+  const floor = (x) => (sheltered && CANOPY_TOP.has(x) ? CANOPY_TOP.get(x) : BOTTOM);
+  const clip = (x, y, w, h) => { const y0 = Math.max(0, y), y1 = Math.min(floor(x), y + h); if (y1 > y0) c.fillRect(x, y0, w, y1 - y0); };
+  // A drop whose top has passed the canopy surface within the last one or two frames splashes.
+  const splash = (x, y) => {
+    if (!sheltered || !CANOPY_TOP.has(x)) return;
+    const since = (((y - CANOPY_TOP.get(x)) % PERIOD) + PERIOD) % PERIOD, s = since < step ? 1 : since < 2 * step ? 2 : 0;
+    // Off the canopy's edge, the splash stays at the height of the drop's own column (never the roof).
+    for (const dx of s ? [-s, s] : []) c.fillRect(x + dx, (CANOPY_TOP.get(x + dx) ?? CANOPY_TOP.get(x)) - s, 1, 1);
+  };
+  const streaks = (list, len, col) => { c.fillStyle = col; fall(c, list, f * step, (x, y) => { clip(x, y, 1, len); splash(x, y); }); };
   const flakes = (list, col, drift) => {
     c.fillStyle = col;
-    fall(c, list, f * PERIOD / frames, (x, y) => clip((x + Math.round(Math.sin((y + x) / 6) * drift) + 71) % 71, y, 1, 1));
+    fall(c, list, f * step, (x, y) => clip((x + Math.round(Math.sin((y + x) / 6) * drift) + 71) % 71, y, 1, 1));
   };
   if (kind === 'rain') streaks(RAIN.light, 3, '#9fb4d8');
   if (kind === 'heavyrain') { streaks(RAIN.light, 4, '#9fb4d8'); streaks(RAIN.heavy, 4, '#7f94bc'); }
   if (kind === 'snow') flakes(SNOW.light, '#f4f4ff', 1);
   if (kind === 'heavysnow') { flakes(SNOW.light, '#f4f4ff', 1); flakes(SNOW.heavy, '#d8dcf0', 2); }
   if (kind === 'sleet') { streaks(RAIN.light, 2, '#9fb4d8'); flakes(SNOW.light.slice(0, 14), '#f4f4ff', 0); }
+  if (sheltered) {
+    c.fillStyle = '#9fb4d8';
+    const n = DRIP.length, i = Math.floor(f * n / frames);
+    for (const [x, off] of [[UMBRELLA.x, 0], [UMBRELLA.x + UMBRELLA.rows[0].length - 1, n / 2]]) {
+      const d = DRIP[(i + off) % n];
+      if (d) c.fillRect(x, d[0], 1, Math.min(d[1], BOTTOM - d[0]));
+    }
+  }
 }
 
 // ---- Lightning: a zig-zag bolt out of the storm deck on the right, below the clock and date and

@@ -29,10 +29,12 @@ permission, nothing leaves the watch):
 - **Weather:** clear, partly cloudy, overcast, fog/mist, rain, heavy rain, thunderstorm, snow, heavy snow and
   sleet. When weather is unavailable (or errored, or `UNKNOWN`), the face shows the plain time-of-day scene.
 - **Lyra reacts:** she sleeps at night (moments wake her up, and at night the thought bubble is a dream), and
-  hunkers down in a loaf in rain, sleet and storms (no trot or bird then). Birds roost at night.
+  in rain, heavy rain, storms and sleet she shelters under a little pixel-art umbrella: loafing under it by day,
+  asleep under it at night, with the rain splashing off the canopy and dripping off its edges (no trot or bird
+  then). Birds roost at night.
 
 Every phase × weather scene, rendered from the real assets: `docs/screenshots/scenes/<weather>.png` (dawn, day,
-dusk, night left to right), plus `moments_day.png` and `moments_rain.png`. DECISIONS.md has the full mapping.
+dusk, night left to right), plus `moments_day.png`, `moments_rain.png` and `moments_rain_night.png`. DECISIONS.md has the full mapping.
 
 See DECISIONS.md for the design and implementation choices. `docs/screenshots/watch/` has captures from a real
 Pixel Watch 5.
@@ -61,7 +63,7 @@ python3 make_store.py  # flattens the Play art into fastlane/metadata/android/en
 python3 make_scenes.py # regenerates and checks the scene <Condition> blocks in watchface.xml
 ```
 
-The time-of-day skies, clouds, sun, rain, snow, lightning and fog are new art in `tools/render/weather_art.mjs`
+The time-of-day skies, clouds, sun, rain, snow, lightning, fog and Lyra's umbrella are new art in `tools/render/weather_art.mjs`
 (the game has only a night sky), drawn the game's way: flat fills at 1× in its `lo` canvas, scaled ×6.
 
 To update the art from a newer Catscape, copy `public/game.js` and `public/index.html` from origin/main into
