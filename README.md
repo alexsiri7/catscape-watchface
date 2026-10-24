@@ -95,11 +95,11 @@ Run **Actions → Release** (`.github/workflows/release.yml`), or push a `v*` ta
    (it reads bundles directly; it is the check Play runs);
 4. uploads the signed AAB as the `catscape-watchface-release-aab-<run>` artifact;
 5. uploads it to Play as a **draft** release (the app is unpublished, so Play accepts nothing else) on the
-   `internal` track. A preflight (`tools/play/preflight.py`) first checks the API accepts edits for the app and
+   `wear:internal` track (Wear OS form-factor tracks: the app has the Wear OS form factor). A preflight (`tools/play/preflight.py`) first checks the API accepts edits for the app and
    that the track exists, and says plainly when the app is missing or the service account has no access.
 
-Manual runs upload by default; untick "Upload to Google Play" to only build the signed AAB, and set "Play track"
-to e.g. `wear:qa` if the app uses the Wear OS form-factor internal track. Tag pushes upload unless the repository
+Manual runs upload by default; untick "Upload to Google Play" to only build the signed AAB, and pick the "Play track"
+(`wear:internal`, `wear:beta` or `wear:production`). Tag pushes upload unless the repository
 variable `PLAY_UPLOAD_ON_TAG` is `false`; the repository variable `PLAY_TRACK` overrides their track. Promote
 the draft in Play Console.
 

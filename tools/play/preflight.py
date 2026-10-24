@@ -16,7 +16,7 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 PKG = os.environ.get("PACKAGE_NAME", "net.interstellarai.catscape")
-TRACK = os.environ.get("PLAY_TRACK", "internal")
+TRACK = os.environ.get("PLAY_TRACK", "wear:internal")
 
 
 def summary(line: str) -> None:
@@ -57,7 +57,7 @@ def main() -> None:
     print(f"Play API OK for {PKG}; tracks: {', '.join(tracks) or '(none)'}")
     if TRACK not in tracks:
         fail(f"track '{TRACK}' is not one of this app's tracks ({', '.join(tracks) or 'none'}). "
-             "Re-run with one of those (Wear OS form-factor tracks are named wear:qa, wear:beta, wear:production).")
+             "Re-run with one of those (Wear OS form-factor tracks are wear:internal, wear:beta, wear:production).")
 
 
 if __name__ == "__main__":
