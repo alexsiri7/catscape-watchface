@@ -29,14 +29,18 @@ Pixel Watch 5.
 You need JDK 21 and an Android SDK with `platforms;android-37.0`. CI (`.github/workflows/build.yml`) builds the APK,
 runs the WFF validator (v5) and the memory-footprint evaluator, and uploads the debug APK as an artifact.
 
+`./gradlew bundleRelease` works locally too, but without the signing env vars below the bundle is **unsigned**.
+The release build is never signed with the debug key.
+
 ## Regenerating the artwork
 
 Every bitmap is drawn by Catscape's own code (`reference/game.js`). The only exception is the new loaf, stretch and sleep poses in `tools/render/lyra_poses.mjs`, which are drawn with the game's `drawSprite`. Don't edit the PNG/WebP files by hand.
 
 ```sh
 cd tools/render && npm install
-node render.mjs        # PNGs, glyphs, animation frames, docs/screenshots (uses Playwright Chromium)
+node render.mjs        # PNGs, glyphs, animation frames, docs/screenshots, Play art (uses Playwright Chromium)
 python3 make_webp.py   # packs frames into lossless animated WebP (Pillow)
+python3 make_store.py  # flattens the Play art into fastlane/metadata/android/en-GB/images/ (Pillow)
 ```
 
 To update the art from a newer Catscape, copy `public/game.js` and `public/index.html` from origin/main into
@@ -50,3 +54,55 @@ To update the art from a newer Catscape, copy `public/game.js` and `public/index
 3. `./gradlew installDebug` (or `adb install watchface-debug.apk` from the CI artifact).
 4. Long-press the current face → pick Catscape, or run
    `adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation set-watchface --es watchFaceId net.interstellarai.catscape`.
+
+## Releasing to Google Play
+
+The app is `net.interstellarai.catscape` in Play Console. Store listing material lives in
+`fastlane/metadata/android/en-GB/` (title, short and full description, 512 px icon, 1024×500 feature graphic and
+five square 852 px Wear OS screenshots, all rendered by `tools/render`). The privacy policy is
+https://catscape.interstellarai.net/watchface/privacy/ (source text in `docs/privacy-policy.md`; the page lives in
+alexsiri7/catscape).
+
+### Signing
+
+The Play upload key (PKCS12, alias `upload`) and the Play service account key are in Doppler config
+`shared/watchfaces`: `CATSCAPE_KEYSTORE_BASE64`, `CATSCAPE_KEYSTORE_PASSWORD`, `CATSCAPE_KEY_ALIAS`,
+`CATSCAPE_KEY_PASSWORD` and `PLAY_SERVICE_ACCOUNT_JSON`. The repo secret `DOPPLER_TOKEN` is a read-only service
+token for that config. Gradle signs the release build only when `CATSCAPE_KEYSTORE_FILE` (a path) and the
+password/alias vars are set. `CATSCAPE_VERSION_CODE` sets the versionCode (default 1).
+
+### One-time setup (done by hand)
+
+1. Create the app in Play Console (default language English (United Kingdom), en-GB, to match the listing folder),
+   with the Wear OS form factor.
+2. Opt in to Play App Signing, with the upload key above.
+3. Upload the first bundle by hand (versionCode 1). Play's API only accepts uploads once the app has had one.
+4. Give play-store-ci@imreli.iam.gserviceaccount.com release access to the app (Users and permissions), if
+   its account-level access doesn't already cover it.
+5. Fill in what the API can't: privacy policy URL, App content (data safety: no data collected or shared; ads: none;
+   content rating; target audience), category, contact details.
+
+### Every release (CI)
+
+Run **Actions → Release** (`.github/workflows/release.yml`), or push a `v*` tag. It:
+
+1. fetches the upload key from Doppler and builds `bundleRelease` with versionCode = run number + 100
+   (always above the manual versionCode 1);
+2. checks the signature: `jarsigner -verify`, exactly one signature block (`META-INF/UPLOAD.SF`/`.RSA`, as Play
+   rejects bundles signed by more than one certificate chain), and the certificate's SHA-256 equals the keystore's;
+3. extracts `base/res/raw/watchface.xml` from the AAB, checks it is identical to the source and runs the WFF v5
+   validator on it (the validator only takes XML), then runs the memory-footprint evaluator on the AAB itself
+   (it reads bundles directly; it is the check Play runs);
+4. uploads the signed AAB as the `catscape-watchface-release-aab-<run>` artifact;
+5. uploads it to Play as a **draft** release (the app is unpublished, so Play accepts nothing else) on the
+   `internal` track. A preflight (`tools/play/preflight.py`) first checks the API accepts edits for the app and
+   that the track exists, and says plainly when the app is missing or the service account has no access.
+
+Manual runs upload by default; untick "Upload to Google Play" to only build the signed AAB, and set "Play track"
+to e.g. `wear:qa` if the app uses the Wear OS form-factor internal track. Tag pushes upload unless the repository
+variable `PLAY_UPLOAD_ON_TAG` is `false`; the repository variable `PLAY_TRACK` overrides their track. Promote
+the draft in Play Console.
+
+**Actions → Setup store listing** (`.github/workflows/setup-store-listing.yml`) pushes the listing text, icon,
+feature graphic and Wear OS screenshots from `fastlane/metadata/android/en-GB/` through the API (it replaces the
+existing images). Re-run it after re-rendering the art.
