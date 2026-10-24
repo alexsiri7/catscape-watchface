@@ -103,29 +103,39 @@ def expected(v):
 
 
 # ---------------------------------------------------------------- WFF expressions
+# Strict-safe: the watch may treat an expression that reads an unavailable source (any WEATHER.* value
+# while weather is unavailable, or HOURS.1.IS_DAY without an hourly forecast) as invalid, so not taken.
+# So no expression ever mixes the clock fallback with weather terms: every branch belongs to one of
+# three validity groups, each reading only sources that are valid whenever its guard is true, and
+# branches are only OR-ed together inside a group.
 A = "([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR]))"
 NA = "(!([WEATHER.IS_AVAILABLE]) || [WEATHER.IS_ERROR])"
 H = "[HOUR_0_23]"
 F, D1, DAY = "[WEATHER.HOURS.1.IS_AVAILABLE]", "[WEATHER.HOURS.1.IS_DAY]", "[WEATHER.IS_DAY]"
-PHASE_EXPR = {
-    "dawn": f"(({A} && !({DAY}) && {F} && {D1}) || ({NA} && {H} >= 6 && {H} < 8))",
-    "dusk": f"(({A} && {DAY} && {F} && !({D1})) || ({NA} && {H} >= 18 && {H} < 20))",
-    "day": f"(({A} && {DAY} && !({F} && !({D1}))) || ({NA} && {H} >= 8 && {H} < 18))",
-    "night": f"(({A} && !({DAY}) && !({F} && {D1})) || ({NA} && ({H} < 6 || {H} >= 20)))",
+GROUPS = {  # name: (guard, {phase: expression valid under the guard}, has weather)
+    "clock": (NA, {"dawn": f"({H} >= 6 && {H} < 8)", "day": f"({H} >= 8 && {H} < 18)",
+                   "dusk": f"({H} >= 18 && {H} < 20)", "night": f"({H} < 6 || {H} >= 20)"}, False),
+    "sun": (f"({A} && {F})", {"dawn": f"(!({DAY}) && {D1})", "day": f"({DAY} && {D1})",
+                              "dusk": f"({DAY} && !({D1}))", "night": f"(!({DAY}) && !({D1}))"}, True),
+    "daynight": (f"({A} && !({F}))", {"day": DAY, "night": f"!({DAY})"}, True),
 }
 
 
 def weather_expr(names):
+    """WEATHER.CONDITION in one of the scene weathers `names` (only valid under an A guard)."""
+    if "none" in names:  # 'none' also covers any value outside the enum: say what it is NOT
+        codes = sorted(c for c, w in CONDITIONS.items() if w not in names)
+        return "!(" + " || ".join(f"[WEATHER.CONDITION] == {c}" for c in codes) + ")" if codes else "true"
     codes = sorted(c for c, w in CONDITIONS.items() if w in names)
-    return f"({A} && (" + " || ".join(f"[WEATHER.CONDITION] == {c}" for c in codes) + "))"
-
-
-def not_expr(e):
-    return f"!({e})"
+    return "(" + " || ".join(f"[WEATHER.CONDITION] == {c}" for c in codes) + ")"
 
 
 def both(*es):
     return "(" + " && ".join(es) + ")"
+
+
+def any_of(es):
+    return es[0] if len(es) == 1 else "(" + " || ".join(es) + ")"
 
 
 # ---------------------------------------------------------------- XML generation
@@ -146,9 +156,9 @@ def anim(name, res, box, loop=True):
             f'<AnimatedImage resource="{res}" format="WEBP" /></PartAnimatedImage>')
 
 
-def moments_part(mset):
+def moments_part(mset, tag):
     items = "".join(f'\n            <AnimatedImage resource="{r}" format="WEBP" />' for r in moments_of(mset))
-    return (f'<PartAnimatedImage name="moments_{mset}" {FULL}>\n'
+    return (f'<PartAnimatedImage name="moments_{mset}_{tag}" {FULL}>\n'
             f'          <AnimationController play="TAP ON_NEXT_MINUTE" loopCount="1" beforePlaying="HIDE" afterPlaying="HIDE" />\n'
             f'          <AnimatedImages change="TAP ON_NEXT_MINUTE" changeDirection="RANDOM">{items}\n'
             f'          </AnimatedImages>\n        </PartAnimatedImage>')
@@ -172,38 +182,65 @@ def condition(name, comment, branches, default=None):
     return out
 
 
+LAYERS = [
+    ("background", "Sky bands and rooftops for the time of day."),
+    ("sky", "Sun, or moon and stars, unless clouds, fog or precipitation hide them."),
+    ("clouds", "Partly cloudy puffs, the overcast deck, or the dark thunderstorm deck."),
+    ("idle", "Lyra idle: asleep at night, hunkered in a loaf in rain/sleet/storms, else standing."),
+    ("moments", "Lyra moments (tap, and one every minute), drawn over this phase's sky."),
+    ("weather", "Rain, snow, sleet, lightning and fog, in front of Lyra and behind the clock."),
+]
+
+
+def parts(layer, res, tag):
+    if layer == "moments":
+        return [moments_part(res[0].rsplit("_", 1)[0][2:], tag)]
+    out = []
+    for r in res:
+        if r.startswith("lyra_"):
+            out.append(anim(f"{r}_{tag}", r, IDLE_BOX))
+        elif r.startswith("wx_"):
+            out.append(anim(f"{r}_{tag}", r, BOLT_BOX if r == "wx_bolt" else PRECIP_BOX))
+        else:
+            out.append(image(f"{r}_{tag}", r))
+    return out
+
+
 def generate():
-    sky_ok = not_expr(weather_expr(set(CONDITIONS.values()) - SKY_VISIBLE))
-    wet = weather_expr(WET)
     blocks = []
-    blocks += condition("background", "Sky bands and rooftops for the time of day (night is the default).",
-                        [(PHASE_EXPR[p], [image(f"bg_{p}", f"bg_{p}")]) for p in PHASES[:3]],
-                        [image("bg_night", "bg_night")])
-    blocks += condition("sky", "Sun, or moon and stars, unless clouds, fog or precipitation hide them.",
-                        [(both(PHASE_EXPR[p], sky_ok), [image(f"sky_{p}", f"sky_{p}")]) for p in PHASES])
-    cl = []
-    for p in PHASES:
-        cl.append((both(PHASE_EXPR[p], weather_expr({"partly"})), [image(f"cloud_partly_{p}", f"cloud_partly_{p}")]))
-        cl.append((both(PHASE_EXPR[p], weather_expr(DECK)), [image(f"cloud_deck_{p}", f"cloud_deck_{p}")]))
-        cl.append((both(PHASE_EXPR[p], weather_expr({"storm"})), [image(f"cloud_storm_{p}", f"cloud_storm_{p}")]))
-    blocks += condition("clouds", "Partly cloudy puffs, the overcast deck, or the dark thunderstorm deck.", cl)
-    blocks += condition("idle", "Lyra idle: asleep at night, hunkered in a loaf in rain/sleet/storms, else standing.",
-                        [(PHASE_EXPR["night"], [anim("lyra_sleep", "lyra_sleep", IDLE_BOX)]),
-                         (both(not_expr(PHASE_EXPR["night"]), wet), [anim("lyra_loaf", "lyra_loaf", IDLE_BOX)])],
-                        [anim("lyra_idle", "lyra_idle", IDLE_BOX)])
-    mb = [(PHASE_EXPR["night"], [moments_part("night")])]
-    for p in ["dawn", "dusk", "day"]:
-        mb.append((both(PHASE_EXPR[p], wet), [moments_part(f"{p}_wet")]))
-        mb.append((both(PHASE_EXPR[p], not_expr(wet)), [moments_part(p)]))
-    blocks += condition("moments", "Lyra moments (tap, and one every minute), drawn over this phase's sky.", mb)
-    wb = []
-    for w, res in PRECIP.items():
-        parts = [anim(r, r, BOLT_BOX if r == "wx_bolt" else PRECIP_BOX) for r in res]
-        wb.append((weather_expr({w}), parts))
-    for p in PHASES:
-        wb.append((both(PHASE_EXPR[p], weather_expr({"fog"})), [image(f"fog_{p}", f"fog_{p}")]))
-    blocks += condition("weather", "Rain, snow, sleet, lightning and fog, in front of Lyra and behind the clock.", wb)
+    for layer, comment in LAYERS:
+        branches = []
+        for g, (guard, phases, has_weather) in GROUPS.items():
+            # resources -> {phase: [weathers]} within this group
+            table = {}
+            for p in phases:
+                for w in (WEATHERS if has_weather else ["none"]):
+                    v = sample(p, w)
+                    res = tuple(expected(v)[layer])
+                    if res:
+                        table.setdefault(res, {}).setdefault(p, []).append(w)
+            all_w = set(WEATHERS) if has_weather else {"none"}
+            for res, by_phase in table.items():
+                wsets = {frozenset(ws) for ws in by_phase.values()}
+                if len(by_phase) == len(phases) and len(wsets) == 1:  # same weathers in every phase
+                    ws = next(iter(wsets))
+                    expr = guard if ws == all_w else both(guard, weather_expr(ws))
+                else:
+                    terms = [phases[p] if set(ws) == all_w else both(phases[p], weather_expr(set(ws)))
+                             for p, ws in by_phase.items()]
+                    expr = both(guard, any_of(terms))
+                branches.append((expr, parts(layer, res, g)))
+        blocks += condition(layer, comment, branches)
     return "\n".join("      " + line for line in blocks)
+
+
+def sample(phase, weather):
+    """Some input that the reference model maps to (phase, weather); used to read expected layers."""
+    code = next(c for c, w in CONDITIONS.items() if w == weather)
+    day = phase in ("day", "dusk")
+    return {"HOUR_0_23": 12, "WEATHER.IS_AVAILABLE": True, "WEATHER.IS_ERROR": False, "WEATHER.IS_DAY": day,
+            "WEATHER.HOURS.1.IS_AVAILABLE": True, "WEATHER.HOURS.1.IS_DAY": phase in ("day", "dawn"),
+            "WEATHER.CONDITION": code}
 
 
 def write_xml():
@@ -221,6 +258,18 @@ def to_python(expr):
     return compile(e, "<expr>", "eval")
 
 
+def taken(code, srcs, v, strict):
+    """Is this Compare taken? Lenient: plain evaluation. Strict: an expression that reads a source the
+    watch can't supply right now (weather while unavailable, the next hour without a forecast) is
+    invalid and not taken, whatever the rest of it says."""
+    if strict:
+        if not avail(v) and any(s.startswith("WEATHER.") and s not in ("WEATHER.IS_AVAILABLE", "WEATHER.IS_ERROR") for s in srcs):
+            return False
+        if not v["WEATHER.HOURS.1.IS_AVAILABLE"] and "WEATHER.HOURS.1.IS_DAY" in srcs:
+            return False
+    return bool(eval(code, {}, {"v": v}))
+
+
 def check():
     src = XML.read_text()
     errors = []
@@ -233,8 +282,9 @@ def check():
         cond = g.find("Condition")
         if cond is None:
             continue
-        exprs = {e.get("name"): to_python(e.text) for e in cond.find("Expressions")}
-        branches = [(exprs[c.get("expression")], c) for c in cond.findall("Compare")]
+        exprs = {e.get("name"): (to_python(e.text), set(re.findall(r"\[([A-Z0-9_.]+)\]", e.text)))
+                 for e in cond.find("Expressions")}
+        branches = [(*exprs[c.get("expression")], c) for c in cond.findall("Compare")]
         groups[g.get("name")] = (branches, cond.find("Default"))
     for name in expected({"HOUR_0_23": 0, "WEATHER.IS_AVAILABLE": False, "WEATHER.IS_ERROR": False,
                           "WEATHER.IS_DAY": False, "WEATHER.HOURS.1.IS_AVAILABLE": False,
@@ -244,7 +294,7 @@ def check():
     resources = set()
     combos = 0
     seen = {}
-    for hour, av, err, day, f1, d1, cnd in itertools.product(range(24), *[(False, True)] * 5, range(17)):
+    for strict, hour, av, err, day, f1, d1, cnd in itertools.product((False, True), range(24), *[(False, True)] * 5, range(17)):
         v = {"HOUR_0_23": hour, "WEATHER.IS_AVAILABLE": av, "WEATHER.IS_ERROR": err, "WEATHER.IS_DAY": day,
              "WEATHER.HOURS.1.IS_AVAILABLE": f1, "WEATHER.HOURS.1.IS_DAY": d1, "WEATHER.CONDITION": cnd}
         combos += 1
@@ -252,7 +302,7 @@ def check():
         seen.setdefault((phase_of(v), weather_of(v)), 0)
         for name, want in exp.items():
             branches, default = groups[name]
-            hits = [node for code, node in branches if eval(code, {}, {"v": v})]
+            hits = [node for code, srcs, node in branches if taken(code, srcs, v, strict)]
             if len(hits) > 1:
                 errors.append(f"{name}: {len(hits)} branches true for {v}")
             node = hits[0] if hits else default
@@ -270,7 +320,7 @@ def check():
     if errors:
         print("\n".join(errors[:20]))
         raise SystemExit(1)
-    print(f"scenes OK: {combos} input combinations, {len(seen)} phase x weather scenes, {len(resources)} resources")
+    print(f"scenes OK (lenient and strict source semantics): {combos // 2} input combinations, {len(seen)} phase x weather scenes, {len(resources)} resources")
 
 
 if __name__ == "__main__":

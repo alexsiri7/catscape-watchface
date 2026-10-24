@@ -476,8 +476,8 @@ async function sheet(file, scenes) {
 for (const f of fs.readdirSync(SHOTS)) if (/^moment_.*\.png$/.test(f)) fs.rmSync(path.join(SHOTS, f));
 const WEATHERS = ['none', 'clear', 'partly', 'cloudy', 'fog', 'rain', 'heavyrain', 'storm', 'snow', 'heavysnow', 'sleet'];
 const SHEET_PHASES = ['dawn', 'day', 'dusk', 'night'];
-await shot(path.join(RES, 'preview.png'));
-await shot(path.join(SHOTS, 'active.png'));
+await shot(path.join(RES, 'preview.png'), { phase: 'day', weather: 'clear' });  // PREVIEW_TIME is 10:08
+await shot(path.join(SHOTS, 'active.png'), { phase: 'day', weather: 'clear' });
 await shot(path.join(SHOTS, 'ambient.png'), { ambient: true });
 for (const w of WEATHERS) await sheet(path.join(SHOTS, 'scenes', `${w}.png`), SHEET_PHASES.map(phase => ({ phase, weather: w })));
 const MOMENT_T = { trot: 40, bird: 136, mew: 30, thought: 90, stretch: 60, loaf: 40 };
