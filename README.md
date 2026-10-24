@@ -117,14 +117,14 @@ Run **Actions → Release** (`.github/workflows/release.yml`), or push a `v*` ta
    validator on it (the validator only takes XML), then runs the memory-footprint evaluator on the AAB itself
    (it reads bundles directly; it is the check Play runs);
 4. uploads the signed AAB as the `catscape-watchface-release-aab-<run>` artifact;
-5. uploads it to Play as a **draft** release (the app is unpublished, so Play accepts nothing else) on the
-   `wear:internal` track (Wear OS form-factor tracks: the app has the Wear OS form factor). A preflight (`tools/play/preflight.py`) first checks the API accepts edits for the app and
+5. uploads it to Play on the `wear:internal` track and rolls it out to internal testers (`completed`; other
+   tracks get a **draft**, and the repository variable `PLAY_RELEASE_STATUS` overrides both) (Wear OS form-factor tracks: the app has the Wear OS form factor). A preflight (`tools/play/preflight.py`) first checks the API accepts edits for the app and
    that the track exists, and says plainly when the app is missing or the service account has no access.
 
 Manual runs upload by default; untick "Upload to Google Play" to only build the signed AAB, and pick the "Play track"
 (`wear:internal`, `wear:beta` or `wear:production`). Tag pushes upload unless the repository
 variable `PLAY_UPLOAD_ON_TAG` is `false`; the repository variable `PLAY_TRACK` overrides their track. Promote
-the draft in Play Console.
+drafts in Play Console.
 
 **Actions → Setup store listing** (`.github/workflows/setup-store-listing.yml`) pushes the listing text, icon,
 feature graphic and Wear OS screenshots from `fastlane/metadata/android/en-GB/` through the API (it replaces the
