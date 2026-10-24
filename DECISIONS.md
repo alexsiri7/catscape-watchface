@@ -96,7 +96,7 @@ and memory check, and art rendered from source. The differences are below.
   ambient 10 MB).
 - Rendered composites in `docs/screenshots/` (active, each moment mid-play, including stretch and loaf, and ambient) were checked by eye for crisp
   pixels and layout. Since issue #5 they also include `scenes/<weather>.png` (each weather at dawn, day, dusk and
-  night) and `scenes/moments_day.png` / `moments_rain.png`, composited from the real layer PNGs and frames.
+  night) and `scenes/moments_day.png` / `moments_rain.png` / `moments_rain_night.png`, composited from the real layer PNGs and frames.
 - **Real Pixel Watch 5** (2026-10-23, `adb` over wireless debugging): installed, set via `DEBUG_SURFACE`,
   screencaps in `docs/screenshots/watch/`: active (24 h, a tail-flick frame), tap → thought bubble, tap → bird, and
   ambient. Pixels are crisp at 1:1, and tap and random moment selection work. The face was then switched back to
@@ -152,15 +152,17 @@ and memory check, and art rendered from source. The differences are below.
   on the right horizon) → clouds (`cloud_partly_`, `cloud_deck_`, `cloud_storm_<phase>`) → idle Lyra → moments →
   rain / snow / sleet / lightning / fog → time → date. Precipitation and fog sit in front of Lyra (it falls in
   front of her) and behind the clock.
-- **Nothing above the background reaches Lyra's idle box** (lo x 23–48, y 47–64): stars stop at lo y 46, clouds
-  at lo y 44, the low sun and the bolt are to the right of x 52. That box is one flat sky band plus roof per
+- **Nothing above the background reaches Lyra's idle box** (lo x 23–48, y 47–64), except the rain umbrella (see
+  "Umbrella" below): stars stop at lo y 46, clouds at lo y 44, the low sun and the bolt are to the right of x 52. That box is one flat sky band plus roof per
   phase, so each moment set repaints exactly that (its `homePatch`) and the moments are rendered once per phase
   (`m_<set>_<moment>`), not per weather. Precipitation and fog are drawn above the moments, so they need no patch.
 - **Lyra's reactions:** idle is `lyra_sleep` at night (the sleep pose, breathing), `lyra_loaf` in rain, heavy
   rain, storms and sleet by day (loaf, breathing, slow blinks), else the standing idle. Moment sets:
   - day/dawn/dusk, dry: trot, bird, mew, thought, stretch, loaf (as before);
   - day/dawn/dusk, wet: mew, thought, stretch, from and back to the loaf (no trot or bird in the rain/storm);
-  - night: trot, mew, stretch (she wakes up, then curls back up), and thought, which she dreams asleep. No bird.
+  - night, dry: trot, mew, stretch (she wakes up, then curls back up), and thought, which she dreams asleep. No bird;
+  - night, wet (`night_wet`, since issue #8): mew, thought, stretch, from and back to sleep under the umbrella
+    (no trot in the rain, as by day).
   A moment that starts from a rest pose holds that pose for 12 ticks at each end, so its first and last frames
   match the idle's first frame, as the standing moments do.
 - **New art** is in `tools/render/weather_art.mjs`: flat fills at 1× in the game's `lo` canvas, scaled ×6 with
@@ -171,12 +173,41 @@ and memory check, and art rendered from source. The differences are below.
 - **Animation cost:** rain 8 frames, snow 12, sleet 8, all cropped to the sky above the roofline; the bolt is a
   60×108 box flashing twice every ~5 s. All of it is in the `active` group, so ambient never shows it.
 - **Memory:** the footprint evaluator adds up every `Condition` branch (it can't know only one is drawn), so the
-  active estimate is ~87 MB of the 100 MB limit, up from ~11 MB; the real cost at any moment is one branch per
+  active estimate was ~83 MB of the 100 MB limit (~86 MB with the umbrella), up from ~11 MB; the real cost at any moment is one branch per
   layer. Ambient is unchanged (1.7 MB). Adding more per-phase moment sets would need the moments cropped first.
 - **WebP quirk:** a fully transparent frame encoded at libwebp method 6 makes the evaluator's WebP decoder
   (TwelveMonkeys) throw `EOFException`, which fails the whole check; `make_webp.py` uses method 4 for any
   sequence with an empty frame (only the lightning).
 - **Ambient** is unchanged: black, roof edges, Lyra asleep as an outline, grey time and date; no weather.
+
+## Umbrella (issue #8)
+- **When:** rain, light rain, heavy rain, thunderstorm and sleet (`WEATHER.CONDITION` 6, 12, 4, 9, 10), at every
+  time of day. Snow, fog, clear/cloudy and the no-weather fallback have none. By day she loafs under it; at night
+  it is propped over her while she sleeps. Ambient is unchanged (no umbrella).
+- **Art:** new, in `tools/render/weather_art.mjs` (`UMBRELLA`), as a sprite in the game's `drawSprite` format
+  (palette letters, 1× in `lo`, ×6): a 23×10 scalloped dome in the game's own teal (`#6cc4bc` / `#4aa39c` /
+  `#2f6f6b`, which stands out against all four phase skies and Lyra's orange; red would sink into the dusk band),
+  lit from the upper left, with dark ribs and rim, a `#20121e` tip and a brown (`#5a3a2a`) shaft planted in the
+  roof behind her. The canopy is lo x 25–47, y 44–53: over her idle spot, below the date, and its rim points clear
+  standing Lyra's ears (y 55), so every moment fits under it.
+- **One shared layer:** `umbrella.png` (138×120, cropped to its own box) is a generated layer between the clouds
+  and idle Lyra, the same resource in all four phases (0.06 MB). It is behind Lyra, so she sits in front of the
+  shaft.
+- **Rain stops on it:** `wx_rain`, `wx_heavyrain` and `wx_sleet` are only ever shown with the umbrella, so they are
+  drawn `sheltered`: every drop is clipped at the canopy's top surface in its column (nothing falls under the
+  canopy onto Lyra), a drop that has just landed splashes back up (a pixel either side, then two further out and
+  higher), and water drips off the two outer rim points to the roof. No extra animation is needed, and snow is
+  unchanged.
+- **Moments:** the umbrella reaches into Lyra's idle box, which every moment frame repaints, so the wet moment sets
+  repaint the umbrella there too (`homePatch` draws it inside the same clip, so the frames grow no bigger). This
+  is the one place the umbrella is baked in. The mew and thought bubbles draw over the umbrella. Night needed its
+  own wet set, `night_wet` (mew, thought, stretch: about 2.7 MB in the estimate). The first and last frames of
+  every wet moment match background + umbrella + idle frame 0 pixel for pixel.
+- **Checks:** besides comparing the XML with its table, `make_scenes.py --check` checks the umbrella from what the
+  XML draws, against its own list of rain condition codes: the umbrella shows exactly when weather is available
+  and the condition is rain-type; the sheltered rain never draws without it; under it the moments are the `_wet`
+  sets (whose patch has the umbrella) and those never draw without it; and all 16 phase × rain-type scenes reach it.
+- **Memory:** active 83.2 MB → 86.0 MB (limit 100, same evaluator and flags as CI); ambient unchanged at 1.6 MB.
 - **Not done:** the optional temperature readout (the clock, date and moon already fill the face, and it would
   need new glyphs and unit handling).
 
