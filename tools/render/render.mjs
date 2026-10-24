@@ -22,6 +22,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LYRA_POSES } from './lyra_poses.mjs';  // new art (not from the game), see that file
+import * as WX from './weather_art.mjs';         // new art: time-of-day skies and weather (issue #5)
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
@@ -30,7 +31,8 @@ const RES = path.join(ROOT, 'watchface/src/main/res/drawable-nodpi');
 const FRAMES = path.join(HERE, 'out/frames');
 const SHOTS = path.join(ROOT, 'docs/screenshots');
 const STORE = path.join(HERE, 'out/store');
-for (const d of [RES, FRAMES, SHOTS, STORE]) fs.mkdirSync(d, { recursive: true });
+fs.rmSync(FRAMES, { recursive: true, force: true });
+for (const d of [RES, FRAMES, SHOTS, STORE, path.join(SHOTS, 'scenes')]) fs.mkdirSync(d, { recursive: true });
 
 // ---- Layout (see DECISIONS.md). The face is 426x426 units = Pixel Watch 5 pixels, 1:1.
 // The scene is a 71x71 window of game pixels scaled x6 (exactly 426 px).
@@ -77,6 +79,10 @@ await page.evaluate(async () => { await document.fonts.load('8px "Press Start 2P
 if (!await page.evaluate(() => document.fonts.check('8px "Press Start 2P"') && document.fonts.check('10px VT323') && !!window.__G))
   throw new Error('fonts or game hook missing');
 
+// ---- weather_art.mjs, loaded into the page as window.WX (it draws with the same lo canvas context).
+await page.addScriptTag({ content: 'window.WX = (() => {' + fs.readFileSync(path.join(HERE, 'weather_art.mjs'), 'utf8').replace(/^export /gm, '') +
+  '\nreturn { PHASES, CLOUDS, drawBands, drawPartlyClouds, drawDeck, drawSun, PRECIP, drawPrecip, BOLT_BOX, drawBolt, drawFog }; })();' });
+
 // ---- In-page helpers
 await page.evaluate((L) => {
   const G = window.__G;
@@ -93,7 +99,14 @@ await page.evaluate((L) => {
   window.__lyra = (x, y, pose = {}) => {
     const top = pose.tail === 'A' ? tailA : pose.tail === 'B' ? tailB : G.CAT_TOP;
     const ov = pose.blink ? { k: 'o' } : null, flip = !!pose.flip;
-    if (pose.pose) { G.drawSprite(window.__POSES[pose.pose], G.CAT_PAL, x, y, flip, 1, ov); return; }
+    if (pose.pose) {
+      const spr = window.__POSES[pose.pose];
+      G.drawSprite(spr, G.CAT_PAL, x, y, flip, 1, ov);
+      // Breathing in: the pose's back (every row above its bottom three) one game pixel higher, like the
+      // standing idle's CAT_TOP dip, so the body is one pixel taller.
+      if (pose.breath) G.drawSprite(spr.slice(0, spr.length - 3), G.CAT_PAL, x, y - 1, flip, 1, ov);
+      return;
+    }
     if (pose.spr) { G.drawSprite(pose.spr, G.CAT_PAL, x, y, flip, 1, ov); return; }
     G.drawSprite(legs, G.CAT_PAL, x, y + 7, flip, 1, ov);
     G.drawSprite(top, G.CAT_PAL, x, y + (pose.dip ? 1 : 0), flip, 1, ov);
@@ -106,6 +119,27 @@ await page.evaluate((L) => {
   };
   window.__roofs = () => { const c = G.ctx; c.setTransform(1, 0, 0, 1, L.ROOF.tx, L.ROOF.ty); G.drawRooftops(L.ROOF.off); c.setTransform(1, 0, 0, 1, 0, 0); };
   window.__roofTop = (x) => G.roofYAt(x - L.ROOF.tx, L.ROOF.off) + L.ROOF.ty;
+  // Time-of-day versions (weather_art.mjs): flat sky bands, and the game's drawRooftops with its two
+  // roof colours swapped for the phase's (night keeps the game's own).
+  window.__bands = (phase) => { const c = G.ctx; c.setTransform(1, 0, 0, 1, 0, 0); WX.drawBands(c, phase); };
+  window.__roofsP = (phase) => {
+    const c = G.ctx, [body, edge] = WX.PHASES[phase].roof, fr = c.fillRect;
+    c.fillRect = function (...a) {
+      const f = this.fillStyle;
+      if (f === '#0a0a18') this.fillStyle = body; else if (f === '#1c1c34') this.fillStyle = edge;
+      fr.apply(this, a);
+    };
+    __roofs(); c.fillRect = fr;
+  };
+  // Night: the game's drawNightSky (stars and moon) without its bands; stars only above lo y 46 so
+  // nothing in this layer is ever behind Lyra's idle spot.
+  window.__nightSky = (frame) => {
+    const c = G.ctx, fr = c.fillRect, bands = new Set(['#0b1030', '#101741', '#161f52', '#1d2862', '#243272', '#2c3b80']);
+    G.frame = frame;
+    c.fillRect = function (...a) { if (!bands.has(this.fillStyle)) fr.apply(this, a); };
+    c.setTransform(1, 0, 0, 1, L.SKY.tx, L.SKY.ty); G.drawNightSky(); c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillRect = fr; c.clearRect(0, 46, L.LO, L.LO - 46);
+  };
   // lo -> output canvas, like the game's render(): integer upscale, smoothing off.
   window.__blit = () => {
     // The game's fit() resizes its canvas with the page; pin it to the face size on every frame.
@@ -143,10 +177,25 @@ await page.evaluate((L) => {
 const save = (file, b64) => fs.writeFileSync(file, Buffer.from(b64, 'base64'));
 const box = await page.evaluate((b) => __pxBox(b), LYRA_BOX);
 
-// ---- Static background: night sky + moon + rooftops (no Lyra).
+// ---- Static scene layers per time-of-day phase (see make_scenes.py for which one shows when):
+//   bg_<phase>            sky bands + rooftops (opaque; the only layer behind Lyra's idle spot)
+//   sky_<phase>           sun, or the game's moon and stars (hidden by clouds, fog and precipitation)
+//   cloud_{partly,deck,storm}_<phase>, fog_<phase>   weather (weather_art.mjs)
+const PHASE_NAMES = ['night', 'dawn', 'day', 'dusk'];
 const BG_FRAME = 30;
-await page.evaluate((f) => { __clearLo(); __sky(f); __roofs(); __blit(); }, BG_FRAME);
-save(path.join(RES, 'bg_active.png'), await page.evaluate(() => __png()));
+const layer = async (file, draw) => {
+  await page.evaluate(draw);
+  save(path.join(RES, file + '.png'), await page.evaluate(() => __png()));
+};
+for (const p of PHASE_NAMES) {
+  await page.evaluate(([p]) => { window.__P = p; }, [p]);
+  await layer(`bg_${p}`, () => { __clearLo(); __bands(__P); __roofsP(__P); __blit(); });
+  await layer(`sky_${p}`, () => { __clearLo(); if (__P === 'night') __nightSky(30); else WX.drawSun(window.__G.ctx, __P); __blit(); });
+  await layer(`cloud_partly_${p}`, () => { __clearLo(); WX.drawPartlyClouds(window.__G.ctx, __P); __blit(); });
+  await layer(`cloud_deck_${p}`, () => { __clearLo(); WX.drawDeck(window.__G.ctx, __P, false); __blit(); });
+  await layer(`cloud_storm_${p}`, () => { __clearLo(); WX.drawDeck(window.__G.ctx, __P, true); __blit(); });
+  await layer(`fog_${p}`, () => { __clearLo(); WX.drawFog(window.__G.ctx, __P); __blit(); });
+}
 
 // ---- Ambient: only the roofs' 1-px top edges (#1c1c34, the game's own roof highlight) on black,
 // then Lyra curled up asleep (new 'sleep' pose, lyra_poses.mjs) as a dim outline.
@@ -184,14 +233,16 @@ for (const f of fontSets) for (const ch of f.chars) {
 }
 
 // ---- Animations. Each scene function draws one tick t into lo (and may queue game text/thoughts);
-// frames are written as PNG + meta.json for make_webp.py.
-async function animation(name, ticks, crop, holds) {
+// frames are written as PNG + meta.json for make_webp.py. `o` = { phase, rest }: the phase picks the
+// sky the moment repaints over Lyra's idle spot; rest is the idle pose she wakes from and returns to
+// ('sleep' at night, 'loaf' in the rain), or null when she idles standing.
+async function animation(name, fn, o, ticks, crop, holds) {
   const dir = path.join(FRAMES, name);
   fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
   const durations = [];
   let n = 0;
   for (const [t, ms] of ticks) {
-    const b64 = await page.evaluate(([name, t, crop]) => { __scene[name](t); return __png(crop); }, [name, t, crop]);
+    const b64 = await page.evaluate(([fn, t, o, crop]) => { __scene[fn](t, o); return __png(crop); }, [fn, t, o, crop]);
     save(path.join(dir, String(n++).padStart(4, '0') + '.png'), b64);
     durations.push(Math.round(ms));
   }
@@ -199,21 +250,24 @@ async function animation(name, ticks, crop, holds) {
 }
 const evenTicks = (total) => Array.from({ length: Math.ceil(total / STEP) }, (_, i) => [i * STEP, STEP * TICK_MS]);
 
-await page.evaluate(({ HOME, LYRA_BOX, BG_FRAME }) => {
+await page.evaluate(({ HOME, LYRA_BOX }) => {
   const G = window.__G, c = () => G.ctx;
   const S_SCENE = 6;
-  // Background patch over Lyra's idle spot so the idle layer underneath never shows during a moment.
-  const homePatch = () => { c().save(); c().beginPath(); c().rect(...LYRA_BOX); c().clip(); __sky(BG_FRAME); __roofs(); c().restore(); };
+  // Background patch over Lyra's idle spot so the idle layer underneath never shows during a moment:
+  // the phase's flat sky band and its roof, which is all bg_<phase> has there (no layer above the
+  // background reaches into LYRA_BOX, see weather_art.mjs).
+  const homePatch = (o) => { c().save(); c().beginPath(); c().rect(...LYRA_BOX); c().clip(); __bands(o.phase); __roofsP(o.phase); c().restore(); };
+  const begin = (o) => { __clearLo(); homePatch(o); };
   const birdSpr = (t) => ((t >> 2) & 1) ? G.BIRD2 : G.BIRD3;
   const lerp = (a, b, k) => a + (b - a) * Math.max(0, Math.min(1, k));
   window.__scene = {
-    // Idle: tick value is an index into IDLE poses (see below).
-    lyra_idle(i) { __clearLo(); __lyra(HOME.x, HOME.y, window.__IDLE[i]); __blit(); },
+    // Idle loops: tick value is an index into the pose list (see below).
+    idle(i, o) { __clearLo(); __lyra(HOME.x, HOME.y, window.__IDLES[o.idle][i]); __blit(); },
 
     // Trot: Lyra trots off along the rooftops to the right and comes back round from the left,
     // following the roofline with the game's drawWin() easing (fast fall, quick hop up).
-    moment_trot(t) {
-      __clearLo(); homePatch();
+    moment_trot(t, o) {
+      begin(o);
       const speed = 0.6, start = 10, lap = 71 + 16 + 4;
       let x = HOME.x, moving = t >= start && t < start + lap / speed;
       if (moving) { x = HOME.x + (t - start) * speed; if (x > 71 + 2) x -= lap; }
@@ -232,8 +286,8 @@ await page.evaluate(({ HOME, LYRA_BOX, BG_FRAME }) => {
     // Bird: a bird (the game's BIRD sprites and palette) flies in and perches on the roof; Lyra
     // wiggles, pounces, the bird takes off the way it leaves the bedroom sill (birdPos), Lyra
     // lands and trots back home.
-    moment_bird(t) {
-      __clearLo(); homePatch();
+    moment_bird(t, o) {
+      begin(o);
       const perch = { x: 52, y: __roofTop(54) - 5 };
       if (t < 64) { const k = t / 64; G.drawSprite(birdSpr(t), G.BIRD_PAL, lerp(76, perch.x, k), lerp(8, perch.y, k) - Math.sin(k * Math.PI) * 6, true); }
       else if (t < 128) G.drawSprite(G.BIRD1, G.BIRD_PAL, perch.x + ((t >> 6) % 3 === 2 ? 1 : 0), perch.y + ((t >> 4) % 4 === 0 ? -1 : 0), ((t - 64) >> 5) % 2 === 1);
@@ -248,8 +302,8 @@ await page.evaluate(({ HOME, LYRA_BOX, BG_FRAME }) => {
     },
 
     // Mew: the game's own drawCat() meow bubble ("mew") and two paw swipes.
-    moment_mew(t) {
-      __clearLo(); homePatch();
+    moment_mew(t, o) {
+      begin(o);
       G.state = 'play'; G.S = S_SCENE; G.frame = 1;
       const p = G.newPlayer(); p.x = HOME.x + 2; p.y = HOME.y - 1;
       p.meowT = t >= 8 && t < 53 ? 53 - t : 0;
@@ -260,24 +314,25 @@ await page.evaluate(({ HOME, LYRA_BOX, BG_FRAME }) => {
     },
 
     // Stretch: idle -> play-bow stretch (new pose) with a blink -> idle.
-    moment_stretch(t) {
-      __clearLo(); homePatch();
+    moment_stretch(t, o) {
+      begin(o);
       __lyra(HOME.x, HOME.y, t >= 12 && t < 118 ? { pose: 'stretch', blink: t >= 70 && t < 76 } : {});
       __blit();
     },
 
     // Loaf: idle -> loaf (new pose) with two slow blinks -> idle.
-    moment_loaf(t) {
-      __clearLo(); homePatch();
+    moment_loaf(t, o) {
+      begin(o);
       const slow = (t >= 56 && t < 84) || (t >= 112 && t < 140);
       __lyra(HOME.x, HOME.y, t >= 12 && t < 168 ? { pose: 'loaf', blink: slow } : {});
       __blit();
     },
 
-    // Thought: the game's drawThought() bubble with one of Lyra's own lines.
-    moment_thought(t) {
-      __clearLo(); homePatch();
-      __lyra(HOME.x, HOME.y, { blink: t >= 120 && t < 126 });
+    // Thought: the game's drawThought() bubble with one of Lyra's own lines. At night she stays asleep
+    // (she is dreaming it); in the rain she stays in her loaf.
+    moment_thought(t, o) {
+      begin(o);
+      __lyra(HOME.x, HOME.y, o.rest === 'sleep' ? { pose: 'sleep' } : o.rest ? { pose: o.rest, blink: t >= 120 && t < 126 } : { blink: t >= 120 && t < 126 });
       __blit();
       const TS = 2.5, head = 246, top = 324, dy = 18;
       G.state = 'play'; G.S = TS;
@@ -287,40 +342,107 @@ await page.evaluate(({ HOME, LYRA_BOX, BG_FRAME }) => {
       const d = G.dctx; d.setTransform(1, 0, 0, 1, 0, dy); G.drawThought(); d.setTransform(1, 0, 0, 1, 0, 0);
       G.cvs = G.realCvs;
     },
+
+    // A moment that starts from a resting idle (asleep at night, loaf in the rain): REST ticks of the
+    // rest pose, then she gets up and the standing moment plays, then REST ticks back in the rest pose.
+    // So every frame-0 and last frame matches that idle's first frame, as the standing moments do.
+    wrapped(t, o) {
+      const REST = 12;
+      if (t < REST || t >= REST + o.len) { begin(o); __lyra(HOME.x, HOME.y, { pose: o.rest }); __blit(); return; }
+      __scene[o.inner](t - REST, o);
+    },
+
+    // Weather loops (weather_art.mjs), full width down to the roofline, or the lightning bolt's box.
+    precip(f, o) { __clearLo(); WX.drawPrecip(G.ctx, o.kind, f); __blit(); },
+    bolt(f) { __clearLo(); if (f === 1 || f === 3) WX.drawBolt(G.ctx); __blit(); },
   };
-}, { HOME, LYRA_BOX, BG_FRAME });
+}, { HOME, LYRA_BOX });
 
-// Idle loop (~9 s): breathing (one game pixel), the game's blink, and a tail flick.
-const IDLE = [
-  [{}, 1400], [{ dip: true }, 700], [{}, 1300], [{ blink: true }, 100], [{}, 500], [{ dip: true }, 700],
-  [{}, 700], [{ tail: 'A' }, 130], [{ tail: 'B' }, 130], [{ tail: 'A' }, 130], [{}, 160], [{ tail: 'A' }, 130],
-  [{}, 1100], [{ dip: true }, 700], [{}, 600], [{ blink: true }, 100], [{}, 400],
-];
-await page.evaluate((poses) => { window.__IDLE = poses; }, IDLE.map(p => p[0]));
-await animation('lyra_idle', IDLE.map((p, i) => [i, p[1]]), box, null);
-await animation('moment_trot', evenTicks(176), null);
-await animation('moment_bird', evenTicks(240), null);
-await animation('moment_mew', evenTicks(120), null);
-await animation('moment_thought', evenTicks(180), null);
-await animation('moment_stretch', evenTicks(144), null);
-await animation('moment_loaf', evenTicks(180), null);
+// Idle loops. Standing (~9 s): breathing (one game pixel), the game's blink, and a tail flick.
+// Asleep (~6 s): slow breathing. Loaf (~7 s): breathing and a couple of slow blinks.
+const IDLES = {
+  lyra_idle: [
+    [{}, 1400], [{ dip: true }, 700], [{}, 1300], [{ blink: true }, 100], [{}, 500], [{ dip: true }, 700],
+    [{}, 700], [{ tail: 'A' }, 130], [{ tail: 'B' }, 130], [{ tail: 'A' }, 130], [{}, 160], [{ tail: 'A' }, 130],
+    [{}, 1100], [{ dip: true }, 700], [{}, 600], [{ blink: true }, 100], [{}, 400],
+  ],
+  lyra_sleep: [
+    [{ pose: 'sleep' }, 1800], [{ pose: 'sleep', breath: true }, 1300], [{ pose: 'sleep' }, 1700], [{ pose: 'sleep', breath: true }, 1300],
+  ],
+  lyra_loaf: [
+    [{ pose: 'loaf' }, 1500], [{ pose: 'loaf', breath: true }, 900], [{ pose: 'loaf' }, 1200], [{ pose: 'loaf', blink: true }, 300],
+    [{ pose: 'loaf' }, 800], [{ pose: 'loaf', breath: true }, 900], [{ pose: 'loaf' }, 1100], [{ pose: 'loaf', blink: true }, 300], [{ pose: 'loaf' }, 400],
+  ],
+};
+await page.evaluate((idles) => { window.__IDLES = idles; }, Object.fromEntries(Object.entries(IDLES).map(([k, v]) => [k, v.map(p => p[0])])));
+for (const [name, list] of Object.entries(IDLES)) await animation(name, 'idle', { idle: name }, list.map((p, i) => [i, p[1]]), box, null);
 
-// ---- Screenshots: the face composited in WFF draw order (bg, idle Lyra, moment, time, date),
-// clipped to the round screen (or, with square, unclipped and scaled up by an integer factor, for the
-// Play listing, which wants square Wear OS screenshots without the round mask). Time 10:08, Thu 22 Oct 2026.
-async function shot(file, { ambient = false, idle = 0, moment = null, t = 0, square = 0 } = {}) {
-  const b64 = await page.evaluate(({ ambient, idle, moment, t, box, TIME, DATE, AMB, square }) => {
+// Moments: one set per phase sky (and a wet set by day, where she starts from her loaf). The sets
+// and which shows when are in make_scenes.py (MOMENTS_*); names are m_<set>_<moment>.
+const MOMENT_TICKS = { trot: 176, bird: 240, mew: 120, thought: 180, stretch: 144, loaf: 180 };
+const MOMENT_SETS = {
+  night: { phase: 'night', rest: 'sleep', moments: ['trot', 'mew', 'thought', 'stretch'] },
+  dawn: { phase: 'dawn', rest: null, moments: ['trot', 'bird', 'mew', 'thought', 'stretch', 'loaf'] },
+  day: { phase: 'day', rest: null, moments: ['trot', 'bird', 'mew', 'thought', 'stretch', 'loaf'] },
+  dusk: { phase: 'dusk', rest: null, moments: ['trot', 'bird', 'mew', 'thought', 'stretch', 'loaf'] },
+  dawn_wet: { phase: 'dawn', rest: 'loaf', moments: ['mew', 'thought', 'stretch'] },
+  day_wet: { phase: 'day', rest: 'loaf', moments: ['mew', 'thought', 'stretch'] },
+  dusk_wet: { phase: 'dusk', rest: 'loaf', moments: ['mew', 'thought', 'stretch'] },
+};
+for (const [set, { phase, rest, moments }] of Object.entries(MOMENT_SETS)) {
+  for (const m of moments) {
+    const inner = 'moment_' + m, len = MOMENT_TICKS[m];
+    if (!rest || m === 'thought') await animation(`m_${set}_${m}`, inner, { phase, rest }, evenTicks(len), null);
+    else await animation(`m_${set}_${m}`, 'wrapped', { phase, rest, inner, len }, evenTicks(len + 24), null);
+  }
+}
+
+// Weather loops: precipitation is cropped to the sky above the roofline; the bolt flashes twice
+// every ~5 s in its own small box.
+const PRECIP_CROP = [0, 0, PX, 64 * K];
+for (const [kind, { frames, ms }] of Object.entries(WX.PRECIP))
+  await animation(`wx_${kind}`, 'precip', { kind }, Array.from({ length: frames }, (_, f) => [f, ms]), PRECIP_CROP, null);
+const boltBox = await page.evaluate((b) => __pxBox(b), WX.BOLT_BOX);
+await animation('wx_bolt', 'bolt', {}, [[0, 3600], [1, 70], [2, 90], [3, 70], [4, 1200]], boltBox, null);
+
+// ---- Screenshots: the face composited in WFF draw order from the real layer PNGs and animation
+// frames (bg, sky, clouds, idle Lyra, moment, weather, time, date), clipped to the round screen (or,
+// with square, unclipped and scaled up by an integer factor, for the Play listing, which wants square
+// Wear OS screenshots without the round mask). Time 10:08, Thu 22 Oct 2026. Which layers a phase x
+// weather scene uses is make_scenes.py's table, mirrored here.
+const SKY_VISIBLE = new Set(['none', 'clear', 'partly']);
+const DECK = new Set(['cloudy', 'rain', 'heavyrain', 'snow', 'heavysnow', 'sleet']);
+const WET = new Set(['rain', 'heavyrain', 'storm', 'sleet']);
+const PRECIP_RES = { rain: ['wx_rain'], heavyrain: ['wx_heavyrain'], storm: ['wx_heavyrain', 'wx_bolt'], snow: ['wx_snow'], heavysnow: ['wx_heavysnow'], sleet: ['wx_sleet'] };
+const resPng = (name) => fs.readFileSync(path.join(RES, name + '.png')).toString('base64');
+const frame = (name, i) => {
+  const meta = JSON.parse(fs.readFileSync(path.join(FRAMES, name, 'meta.json'), 'utf8'));
+  return { b64: fs.readFileSync(path.join(FRAMES, name, String(i).padStart(4, '0') + '.png')).toString('base64'), at: meta.box ? meta.box.slice(0, 2) : [0, 0] };
+};
+function sceneLayers({ phase = 'night', weather = 'none', moment = null, t = 0, idleFrame = 0 }) {
+  const L = [{ b64: resPng(`bg_${phase}`), at: [0, 0] }];
+  if (SKY_VISIBLE.has(weather)) L.push({ b64: resPng(`sky_${phase}`), at: [0, 0] });
+  const cloud = weather === 'partly' ? 'partly' : DECK.has(weather) ? 'deck' : weather === 'storm' ? 'storm' : null;
+  if (cloud) L.push({ b64: resPng(`cloud_${cloud}_${phase}`), at: [0, 0] });
+  const idle = phase === 'night' ? 'lyra_sleep' : WET.has(weather) ? 'lyra_loaf' : 'lyra_idle';
+  L.push(frame(idle, idleFrame));
+  if (moment) {
+    const set = phase === 'night' ? 'night' : WET.has(weather) ? `${phase}_wet` : phase;
+    L.push(frame(`m_${set}_${moment}`, Math.round(t / STEP)));
+  }
+  for (const r of PRECIP_RES[weather] || []) L.push(frame(r, r === 'wx_bolt' ? 1 : 2));
+  if (weather === 'fog') L.push({ b64: resPng(`fog_${phase}`), at: [0, 0] });
+  return L;
+}
+async function shot(file, { ambient = false, square = 0, ...scene } = {}) {
+  const layers = ambient ? [{ b64: resPng('scene_ambient'), at: [0, 0] }] : sceneLayers(scene);
+  const b64 = await page.evaluate(({ ambient, layers, TIME, DATE, AMB, square }) => {
     const o = document.createElement('canvas'); o.width = L.PX; o.height = L.PX;
     const g = o.getContext('2d'); g.imageSmoothingEnabled = false;
     g.fillStyle = '#000'; g.fillRect(0, 0, L.PX, L.PX);
     const img = (src) => new Promise(r => { const i = new Image(); i.onload = () => r(i); i.src = src; });
     return (async () => {
-      if (ambient) g.drawImage(await img('data:image/png;base64,' + window.__ambient), 0, 0);
-      else {
-        g.drawImage(await img('data:image/png;base64,' + window.__bg), 0, 0);
-        __scene.lyra_idle(idle); g.drawImage(__snap(), 0, 0);
-        if (moment) { __scene[moment](t); g.drawImage(__snap(), 0, 0); }
-      }
+      for (const l of layers) g.drawImage(await img('data:image/png;base64,' + l.b64), l.at[0], l.at[1]);
       const text = (str, set, b) => {
         const k = set.k, w = 8 * k * str.length, x = b[0] + (b[2] - w) / 2;
         [...str].forEach((ch, i) => g.drawImage(__glyph(ch, set.col, k, set.shadow), x + i * 8 * k, b[1]));
@@ -336,27 +458,40 @@ async function shot(file, { ambient = false, idle = 0, moment = null, t = 0, squ
       g.globalCompositeOperation = 'destination-over'; g.fillStyle = '#000'; g.fillRect(0, 0, L.PX, L.PX);
       return o.toDataURL('image/png').split(',')[1];
     })();
-  }, { ambient, idle, moment, t, box, TIME, DATE, AMB, square });
+  }, { ambient, layers, TIME, DATE, AMB, square });
   save(file, b64);
 }
-await page.evaluate(([bg, amb]) => { window.__bg = bg; window.__ambient = amb; },
-  [fs.readFileSync(path.join(RES, 'bg_active.png')).toString('base64'), fs.readFileSync(path.join(RES, 'scene_ambient.png')).toString('base64')]);
+// A row of the four phases for one weather, for the PR / docs (one 1704x426 image per weather).
+async function sheet(file, scenes) {
+  const shots = [];
+  for (const s of scenes) { const tmp = path.join(HERE, 'out', 'sheet_tmp.png'); await shot(tmp, s); shots.push(fs.readFileSync(tmp).toString('base64')); }
+  fs.rmSync(path.join(HERE, 'out', 'sheet_tmp.png'));
+  save(file, await page.evaluate(async (shots) => {
+    const o = document.createElement('canvas'); o.width = L.PX * shots.length; o.height = L.PX;
+    const g = o.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0, 0, o.width, o.height);
+    for (const [i, b] of shots.entries()) g.drawImage(await new Promise(r => { const im = new Image(); im.onload = () => r(im); im.src = 'data:image/png;base64,' + b; }), i * L.PX, 0);
+    return o.toDataURL('image/png').split(',')[1];
+  }, shots));
+}
+for (const f of fs.readdirSync(SHOTS)) if (/^moment_.*\.png$/.test(f)) fs.rmSync(path.join(SHOTS, f));
+const WEATHERS = ['none', 'clear', 'partly', 'cloudy', 'fog', 'rain', 'heavyrain', 'storm', 'snow', 'heavysnow', 'sleet'];
+const SHEET_PHASES = ['dawn', 'day', 'dusk', 'night'];
 await shot(path.join(RES, 'preview.png'));
 await shot(path.join(SHOTS, 'active.png'));
 await shot(path.join(SHOTS, 'ambient.png'), { ambient: true });
-await shot(path.join(SHOTS, 'moment_trot.png'), { moment: 'moment_trot', t: 40 });
-await shot(path.join(SHOTS, 'moment_bird.png'), { moment: 'moment_bird', t: 136 });
-await shot(path.join(SHOTS, 'moment_mew.png'), { moment: 'moment_mew', t: 30 });
-await shot(path.join(SHOTS, 'moment_thought.png'), { moment: 'moment_thought', t: 90 });
-await shot(path.join(SHOTS, 'moment_stretch.png'), { moment: 'moment_stretch', t: 60 });
-await shot(path.join(SHOTS, 'moment_loaf.png'), { moment: 'moment_loaf', t: 40 });
+for (const w of WEATHERS) await sheet(path.join(SHOTS, 'scenes', `${w}.png`), SHEET_PHASES.map(phase => ({ phase, weather: w })));
+const MOMENT_T = { trot: 40, bird: 136, mew: 30, thought: 90, stretch: 60, loaf: 40 };
+for (const [m, t] of Object.entries(MOMENT_T)) await shot(path.join(SHOTS, `moment_${m}.png`), { phase: 'day', weather: 'clear', moment: m, t });
+await sheet(path.join(SHOTS, 'scenes', 'moments_day.png'), [['trot', 40], ['bird', 136], ['mew', 30], ['thought', 90], ['stretch', 60], ['loaf', 40]].map(([m, t]) => ({ phase: 'day', weather: 'partly', moment: m, t })));
+await sheet(path.join(SHOTS, 'scenes', 'moments_rain.png'), [['mew', 42], ['thought', 90], ['stretch', 72]].map(([m, t]) => ({ phase: 'dusk', weather: 'rain', moment: m, t })));
 
 // ---- Play listing art (out/store/, flattened to opaque RGB into fastlane/ by make_store.py).
 // Wear OS screenshots: the face as rendered above, square (no round mask), x2 nearest-neighbour (852 px).
-await shot(path.join(STORE, 'wear_1_active.png'), { square: 2 });
-await shot(path.join(STORE, 'wear_2_thought.png'), { moment: 'moment_thought', t: 90, square: 2 });
-await shot(path.join(STORE, 'wear_3_bird.png'), { moment: 'moment_bird', t: 136, square: 2 });
-await shot(path.join(STORE, 'wear_4_stretch.png'), { moment: 'moment_stretch', t: 60, square: 2 });
+for (const f of fs.readdirSync(STORE)) if (/^wear_.*\.png$/.test(f)) fs.rmSync(path.join(STORE, f));
+await shot(path.join(STORE, 'wear_1_night.png'), { phase: 'night', weather: 'clear', square: 2 });
+await shot(path.join(STORE, 'wear_2_sunny_bird.png'), { phase: 'day', weather: 'clear', moment: 'bird', t: 136, square: 2 });
+await shot(path.join(STORE, 'wear_3_rainy_night.png'), { phase: 'night', weather: 'rain', moment: 'thought', t: 90, square: 2 });
+await shot(path.join(STORE, 'wear_4_snowy_dusk.png'), { phase: 'dusk', weather: 'snow', moment: 'stretch', t: 60, square: 2 });
 await shot(path.join(STORE, 'wear_5_ambient.png'), { ambient: true, square: 2 });
 
 // Icon (512) and feature graphic (1024x500): the same game scene (drawNightSky, drawRooftops, Lyra,

@@ -1,0 +1,279 @@
+#!/usr/bin/env python3
+"""Time-of-day and weather scenes (issue #5): writes the scene <Condition> blocks into watchface.xml and checks them.
+
+The face picks its layers with WFF <Condition>s on the clock and the system weather data source. Those
+expressions are long and repetitive, so they are generated here from one table, between the
+"BEGIN/END generated scenes" markers in watchface/src/main/res/raw/watchface.xml, and then checked:
+every generated expression is evaluated (translated to Python) for every combination of hour, weather
+availability, error, day/night flags and condition value (0..15 plus an unknown 16), and the branch
+WFF would pick must give exactly the layers the reference model below says. It also checks that every
+resource named exists in res/drawable-nodpi.
+
+Usage:
+  python3 make_scenes.py           # regenerate the block in watchface.xml, then check
+  python3 make_scenes.py --check   # only check (CI): fails if the XML is stale or a scene is wrong
+"""
+import itertools
+import pathlib
+import re
+import sys
+import xml.etree.ElementTree as ET
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent.parent
+XML = ROOT / "watchface" / "src" / "main" / "res" / "raw" / "watchface.xml"
+RES = ROOT / "watchface" / "src" / "main" / "res" / "drawable-nodpi"
+BEGIN = "<!-- BEGIN generated scenes (tools/render/make_scenes.py) -->"
+END = "<!-- END generated scenes -->"
+
+# ---------------------------------------------------------------- reference model (plain Python)
+PHASES = ["dawn", "dusk", "day", "night"]  # Compare order; night is the Default
+
+# WFF WEATHER.CONDITION enum (v2+) -> scene weather. Every value is mapped, as the spec recommends.
+CONDITIONS = {
+    0: "none",        # UNKNOWN_VALUE
+    1: "clear",       # CLEAR
+    2: "cloudy",      # CLOUDY
+    3: "fog",         # FOG
+    4: "heavyrain",   # HEAVY_RAIN
+    5: "heavysnow",   # HEAVY_SNOW
+    6: "rain",        # RAIN
+    7: "snow",        # SNOW
+    8: "clear",       # SUNNY
+    9: "storm",       # THUNDERSTORM
+    10: "sleet",      # SLEET
+    11: "snow",       # LIGHT_SNOW
+    12: "rain",       # LIGHT_RAIN
+    13: "fog",        # MIST
+    14: "partly",     # PARTLY_CLOUDY
+    15: "partly",     # WINDY (scudding clouds)
+}
+WEATHERS = ["none", "clear", "partly", "cloudy", "fog", "rain", "heavyrain", "storm", "snow", "heavysnow", "sleet"]
+SKY_VISIBLE = {"none", "clear", "partly"}               # sun / moon / stars show
+DECK = {"cloudy", "rain", "heavyrain", "snow", "heavysnow", "sleet"}  # overcast cloud deck
+WET = {"rain", "heavyrain", "storm", "sleet"}           # Lyra hunkers down in a loaf
+PRECIP = {"rain": ["wx_rain"], "heavyrain": ["wx_heavyrain"], "storm": ["wx_heavyrain", "wx_bolt"],
+          "snow": ["wx_snow"], "heavysnow": ["wx_heavysnow"], "sleet": ["wx_sleet"]}
+MOMENTS_DRY = ["trot", "bird", "mew", "thought", "stretch", "loaf"]
+MOMENTS_WET = ["mew", "thought", "stretch"]                 # stays put: no trot, no bird in the rain
+MOMENTS_NIGHT = ["trot", "mew", "thought", "stretch"]       # wakes up and back to sleep; birds roost
+
+
+def avail(v):
+    return v["WEATHER.IS_AVAILABLE"] and not v["WEATHER.IS_ERROR"]
+
+
+def phase_of(v):
+    h = v["HOUR_0_23"]
+    if not avail(v):
+        return "dawn" if 6 <= h < 8 else "day" if 8 <= h < 18 else "dusk" if 18 <= h < 20 else "night"
+    nxt = v["WEATHER.HOURS.1.IS_DAY"] if v["WEATHER.HOURS.1.IS_AVAILABLE"] else None
+    if v["WEATHER.IS_DAY"]:
+        return "dusk" if nxt is False else "day"     # last hour of daylight
+    return "dawn" if nxt is True else "night"        # last hour before sunrise
+
+
+def weather_of(v):
+    return CONDITIONS.get(v["WEATHER.CONDITION"], "none") if avail(v) else "none"
+
+
+def moment_set(phase, weather):
+    if phase == "night":
+        return "night"
+    return f"{phase}_wet" if weather in WET else phase
+
+
+def moments_of(mset):
+    names = MOMENTS_NIGHT if mset == "night" else MOMENTS_WET if mset.endswith("_wet") else MOMENTS_DRY
+    return [f"m_{mset}_{n}" for n in names]
+
+
+def expected(v):
+    """Resources each scene Condition should draw for inputs v."""
+    p, w = phase_of(v), weather_of(v)
+    clouds = [f"cloud_partly_{p}"] if w == "partly" else [f"cloud_deck_{p}"] if w in DECK else \
+        [f"cloud_storm_{p}"] if w == "storm" else []
+    return {
+        "background": [f"bg_{p}"],
+        "sky": [f"sky_{p}"] if w in SKY_VISIBLE else [],
+        "clouds": clouds,
+        "idle": ["lyra_sleep" if p == "night" else "lyra_loaf" if w in WET else "lyra_idle"],
+        "moments": moments_of(moment_set(p, w)),
+        "weather": PRECIP.get(w, []) + ([f"fog_{p}"] if w == "fog" else []),
+    }
+
+
+# ---------------------------------------------------------------- WFF expressions
+A = "([WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR]))"
+NA = "(!([WEATHER.IS_AVAILABLE]) || [WEATHER.IS_ERROR])"
+H = "[HOUR_0_23]"
+F, D1, DAY = "[WEATHER.HOURS.1.IS_AVAILABLE]", "[WEATHER.HOURS.1.IS_DAY]", "[WEATHER.IS_DAY]"
+PHASE_EXPR = {
+    "dawn": f"(({A} && !({DAY}) && {F} && {D1}) || ({NA} && {H} >= 6 && {H} < 8))",
+    "dusk": f"(({A} && {DAY} && {F} && !({D1})) || ({NA} && {H} >= 18 && {H} < 20))",
+    "day": f"(({A} && {DAY} && !({F} && !({D1}))) || ({NA} && {H} >= 8 && {H} < 18))",
+    "night": f"(({A} && !({DAY}) && !({F} && {D1})) || ({NA} && ({H} < 6 || {H} >= 20)))",
+}
+
+
+def weather_expr(names):
+    codes = sorted(c for c, w in CONDITIONS.items() if w in names)
+    return f"({A} && (" + " || ".join(f"[WEATHER.CONDITION] == {c}" for c in codes) + "))"
+
+
+def not_expr(e):
+    return f"!({e})"
+
+
+def both(*es):
+    return "(" + " && ".join(es) + ")"
+
+
+# ---------------------------------------------------------------- XML generation
+FULL = 'x="0" y="0" width="426" height="426"'
+IDLE_BOX = 'x="138" y="282" width="156" height="108"'
+PRECIP_BOX = 'x="0" y="0" width="426" height="384"'
+BOLT_BOX = 'x="330" y="228" width="60" height="108"'
+
+
+def image(name, res, box=FULL):
+    return f'<PartImage name="{name}" {box}><Image resource="{res}" /></PartImage>'
+
+
+def anim(name, res, box, loop=True):
+    ctrl = ('<AnimationController play="ON_VISIBLE" repeat="TRUE" resumePlayBack="TRUE" '
+            'beforePlaying="FIRST_FRAME" afterPlaying="FIRST_FRAME" />')
+    return (f'<PartAnimatedImage name="{name}" {box}>{ctrl}'
+            f'<AnimatedImage resource="{res}" format="WEBP" /></PartAnimatedImage>')
+
+
+def moments_part(mset):
+    items = "".join(f'\n            <AnimatedImage resource="{r}" format="WEBP" />' for r in moments_of(mset))
+    return (f'<PartAnimatedImage name="moments_{mset}" {FULL}>\n'
+            f'          <AnimationController play="TAP ON_NEXT_MINUTE" loopCount="1" beforePlaying="HIDE" afterPlaying="HIDE" />\n'
+            f'          <AnimatedImages change="TAP ON_NEXT_MINUTE" changeDirection="RANDOM">{items}\n'
+            f'          </AnimatedImages>\n        </PartAnimatedImage>')
+
+
+def condition(name, comment, branches, default=None):
+    """branches: [(expr, [part xml...])]. WFF draws the first Compare whose expression is true, else Default."""
+    out = [f'<!-- {comment} -->', f'<Group name="{name}" {FULL}>', '  <Condition>', '    <Expressions>']
+    for i, (e, _) in enumerate(branches):
+        out.append(f'      <Expression name="{name}{i}"><![CDATA[{e}]]></Expression>')
+    out.append('    </Expressions>')
+    for i, (_, parts) in enumerate(branches):
+        out.append(f'    <Compare expression="{name}{i}">')
+        out += [f'      {p}' for p in parts]
+        out.append('    </Compare>')
+    if default:
+        out.append('    <Default>')
+        out += [f'      {p}' for p in default]
+        out.append('    </Default>')
+    out += ['  </Condition>', '</Group>']
+    return out
+
+
+def generate():
+    sky_ok = not_expr(weather_expr(set(CONDITIONS.values()) - SKY_VISIBLE))
+    wet = weather_expr(WET)
+    blocks = []
+    blocks += condition("background", "Sky bands and rooftops for the time of day (night is the default).",
+                        [(PHASE_EXPR[p], [image(f"bg_{p}", f"bg_{p}")]) for p in PHASES[:3]],
+                        [image("bg_night", "bg_night")])
+    blocks += condition("sky", "Sun, or moon and stars, unless clouds, fog or precipitation hide them.",
+                        [(both(PHASE_EXPR[p], sky_ok), [image(f"sky_{p}", f"sky_{p}")]) for p in PHASES])
+    cl = []
+    for p in PHASES:
+        cl.append((both(PHASE_EXPR[p], weather_expr({"partly"})), [image(f"cloud_partly_{p}", f"cloud_partly_{p}")]))
+        cl.append((both(PHASE_EXPR[p], weather_expr(DECK)), [image(f"cloud_deck_{p}", f"cloud_deck_{p}")]))
+        cl.append((both(PHASE_EXPR[p], weather_expr({"storm"})), [image(f"cloud_storm_{p}", f"cloud_storm_{p}")]))
+    blocks += condition("clouds", "Partly cloudy puffs, the overcast deck, or the dark thunderstorm deck.", cl)
+    blocks += condition("idle", "Lyra idle: asleep at night, hunkered in a loaf in rain/sleet/storms, else standing.",
+                        [(PHASE_EXPR["night"], [anim("lyra_sleep", "lyra_sleep", IDLE_BOX)]),
+                         (both(not_expr(PHASE_EXPR["night"]), wet), [anim("lyra_loaf", "lyra_loaf", IDLE_BOX)])],
+                        [anim("lyra_idle", "lyra_idle", IDLE_BOX)])
+    mb = [(PHASE_EXPR["night"], [moments_part("night")])]
+    for p in ["dawn", "dusk", "day"]:
+        mb.append((both(PHASE_EXPR[p], wet), [moments_part(f"{p}_wet")]))
+        mb.append((both(PHASE_EXPR[p], not_expr(wet)), [moments_part(p)]))
+    blocks += condition("moments", "Lyra moments (tap, and one every minute), drawn over this phase's sky.", mb)
+    wb = []
+    for w, res in PRECIP.items():
+        parts = [anim(r, r, BOLT_BOX if r == "wx_bolt" else PRECIP_BOX) for r in res]
+        wb.append((weather_expr({w}), parts))
+    for p in PHASES:
+        wb.append((both(PHASE_EXPR[p], weather_expr({"fog"})), [image(f"fog_{p}", f"fog_{p}")]))
+    blocks += condition("weather", "Rain, snow, sleet, lightning and fog, in front of Lyra and behind the clock.", wb)
+    return "\n".join("      " + line for line in blocks)
+
+
+def write_xml():
+    src = XML.read_text()
+    a, b = src.index(BEGIN) + len(BEGIN), src.index(END)
+    XML.write_text(src[:a] + "\n" + generate() + "\n      " + src[b:])
+
+
+# ---------------------------------------------------------------- check
+def to_python(expr):
+    e = re.sub(r"\[([A-Z0-9_.]+)\]", lambda m: f'v["{m.group(1)}"]', expr)
+    e = e.replace("&&", " and ").replace("||", " or ").replace("!(", " not (")
+    if "!" in e:
+        raise SystemExit(f"unsupported operator in {expr}")
+    return compile(e, "<expr>", "eval")
+
+
+def check():
+    src = XML.read_text()
+    errors = []
+    a, b = src.index(BEGIN) + len(BEGIN), src.index(END)
+    if src[a:b].strip() != generate().strip():
+        errors.append("watchface.xml scene block is stale: run python3 tools/render/make_scenes.py")
+    root = ET.fromstring(src.encode())
+    groups = {}
+    for g in root.iter("Group"):
+        cond = g.find("Condition")
+        if cond is None:
+            continue
+        exprs = {e.get("name"): to_python(e.text) for e in cond.find("Expressions")}
+        branches = [(exprs[c.get("expression")], c) for c in cond.findall("Compare")]
+        groups[g.get("name")] = (branches, cond.find("Default"))
+    for name in expected({"HOUR_0_23": 0, "WEATHER.IS_AVAILABLE": False, "WEATHER.IS_ERROR": False,
+                          "WEATHER.IS_DAY": False, "WEATHER.HOURS.1.IS_AVAILABLE": False,
+                          "WEATHER.HOURS.1.IS_DAY": False, "WEATHER.CONDITION": 0}):
+        if name not in groups:
+            errors.append(f"no Condition group {name}")
+    resources = set()
+    combos = 0
+    seen = {}
+    for hour, av, err, day, f1, d1, cnd in itertools.product(range(24), *[(False, True)] * 5, range(17)):
+        v = {"HOUR_0_23": hour, "WEATHER.IS_AVAILABLE": av, "WEATHER.IS_ERROR": err, "WEATHER.IS_DAY": day,
+             "WEATHER.HOURS.1.IS_AVAILABLE": f1, "WEATHER.HOURS.1.IS_DAY": d1, "WEATHER.CONDITION": cnd}
+        combos += 1
+        exp = expected(v)
+        seen.setdefault((phase_of(v), weather_of(v)), 0)
+        for name, want in exp.items():
+            branches, default = groups[name]
+            hits = [node for code, node in branches if eval(code, {}, {"v": v})]
+            if len(hits) > 1:
+                errors.append(f"{name}: {len(hits)} branches true for {v}")
+            node = hits[0] if hits else default
+            got = [] if node is None else [el.get("resource") for el in node.iter() if el.get("resource")]
+            resources.update(got)
+            if got != want:
+                errors.append(f"{name}: got {got}, want {want} for {v}")
+        if len(errors) > 20:
+            break
+    missing = [r for r in sorted(resources) if not list(RES.glob(r + ".*"))]
+    if missing:
+        errors.append(f"missing drawables: {missing}")
+    if len(seen) != len(PHASES) * len(WEATHERS):
+        errors.append(f"only {len(seen)} of {len(PHASES) * len(WEATHERS)} phase x weather scenes reachable")
+    if errors:
+        print("\n".join(errors[:20]))
+        raise SystemExit(1)
+    print(f"scenes OK: {combos} input combinations, {len(seen)} phase x weather scenes, {len(resources)} resources")
+
+
+if __name__ == "__main__":
+    if "--check" not in sys.argv:
+        write_xml()
+    check()
