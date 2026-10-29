@@ -67,6 +67,8 @@
       <Character name="Y" resource="gd_y" width="24" height="24" />
       <Character name="Z" resource="gd_z" width="24" height="24" />
       <Character name=" " resource="gd_space" width="24" height="24" />
+      <Character name="-" resource="gd_minus" width="24" height="24" />
+      <Character name="°" resource="gd_deg" width="24" height="24" />
     </BitmapFont>
     <BitmapFont name="pixel_time_ambient">
       <Character name="0" resource="at_n0" width="56" height="56" />
@@ -119,6 +121,8 @@
       <Character name="Y" resource="ad_y" width="24" height="24" />
       <Character name="Z" resource="ad_z" width="24" height="24" />
       <Character name=" " resource="ad_space" width="24" height="24" />
+      <Character name="-" resource="ad_minus" width="24" height="24" />
+      <Character name="°" resource="ad_deg" width="24" height="24" />
     </BitmapFont>
   </BitmapFonts>
 
@@ -661,6 +665,23 @@
           </BitmapFont>
         </Text>
       </PartText>
+
+      <!-- Current temperature under the date, e.g. "12°", in the watch's own unit. Only when the watch has
+           weather (same test as the scenes); otherwise the line stays empty. -->
+      <Condition>
+        <Expressions>
+          <Expression name="hasTemp"><![CDATA[[WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])]]></Expression>
+        </Expressions>
+        <Compare expression="hasTemp">
+          <PartText name="temperature" x="33" y="240" width="360" height="24">
+            <Text align="CENTER">
+              <BitmapFont family="pixel_date" size="24">
+                <Template>%s°<Parameter expression="[WEATHER.TEMPERATURE]" /></Template>
+              </BitmapFont>
+            </Text>
+          </PartText>
+        </Compare>
+      </Condition>
     </Group>
 
     <!-- ===================== Ambient mode ===================== -->
@@ -687,6 +708,23 @@
           </BitmapFont>
         </Text>
       </PartText>
+
+      <!-- Current temperature under the date, e.g. "12°", in the watch's own unit. Only when the watch has
+           weather (same test as the scenes); otherwise the line stays empty. -->
+      <Condition>
+        <Expressions>
+          <Expression name="hasTemp"><![CDATA[[WEATHER.IS_AVAILABLE] && !([WEATHER.IS_ERROR])]]></Expression>
+        </Expressions>
+        <Compare expression="hasTemp">
+          <PartText name="temperature_ambient" x="33" y="240" width="360" height="24">
+            <Text align="CENTER">
+              <BitmapFont family="pixel_date_ambient" size="24">
+                <Template>%s°<Parameter expression="[WEATHER.TEMPERATURE]" /></Template>
+              </BitmapFont>
+            </Text>
+          </PartText>
+        </Compare>
+      </Condition>
     </Group>
   </Scene>
 </WatchFace>
