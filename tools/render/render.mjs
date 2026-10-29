@@ -43,6 +43,8 @@ const HOME = { x: 28, y: 55 };              // Lyra's idle sprite origin (lo), s
 const LYRA_BOX = [23, 47, 26, 18];          // lo box covering every idle frame (tail, breathing, blink)
 const TIME = { k: 7, box: [33, 146, 360, 56], col: '#f0a040' };  // CATSCAPE title orange
 const DATE = { k: 3, box: [33, 212, 360, 24], col: '#f1e7da' };  // game text cream
+// Temperature: the date's glyphs on their own line under it, ending above the umbrella's apex (y 264).
+const TEMP = { box: [33, 240, 360, 24], sample: '12\u00b0' };
 const AMB = { time: '#8a8a8a', date: '#6a6a6a', lyra: '#7a5a34' };
 const TICK_MS = 1000 / 60, STEP = 4;        // game ticks are 60 Hz; frames sampled every 4 ticks (15 fps)
 
@@ -64,6 +66,7 @@ function patchGame(src) {
 }
 
 async function launch() {
+  if (process.env.CHROME_PATH) return await chromium.launch({ executablePath: process.env.CHROME_PATH });
   try { return await chromium.launch(); } catch { return await chromium.launch({ channel: 'chrome' }); }
 }
 const browser = await launch();
@@ -224,8 +227,9 @@ save(path.join(RES, 'scene_ambient.png'), await page.evaluate(() => __png()));
 
 // ---- Glyphs
 const TIME_CHARS = '0123456789:';
-const DATE_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ ';
-const glyphName = (ch) => ch === ':' ? 'colon' : ch === ' ' ? 'space' : /[0-9]/.test(ch) ? 'n' + ch : ch.toLowerCase();
+const DATE_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ -\u00b0';  // '-' and '\u00b0' for the temperature
+const glyphName = (ch) => ch === ':' ? 'colon' : ch === ' ' ? 'space' : ch === '-' ? 'minus' : ch === '\u00b0' ? 'deg'
+  : /[0-9]/.test(ch) ? 'n' + ch : ch.toLowerCase();
 const fontSets = [
   { prefix: 'gt_', chars: TIME_CHARS, col: TIME.col, k: TIME.k, shadow: true },
   { prefix: 'gd_', chars: DATE_CHARS, col: DATE.col, k: DATE.k, shadow: true },
@@ -450,9 +454,11 @@ function sceneLayers({ phase = 'night', weather = 'none', moment = null, t = 0, 
   if (weather === 'fog') L.push({ b64: resPng(`fog_${phase}`), at: [0, 0] });
   return L;
 }
+// Screenshots show a sample temperature whenever the scene has weather (the watch hides it otherwise).
 async function shot(file, { ambient = false, square = 0, ...scene } = {}) {
+  const temp = ambient || (scene.weather && scene.weather !== 'none') ? TEMP : null;
   const layers = ambient ? [{ b64: resPng('scene_ambient'), at: [0, 0] }] : sceneLayers(scene);
-  const b64 = await page.evaluate(({ ambient, layers, TIME, DATE, AMB, square }) => {
+  const b64 = await page.evaluate(({ ambient, layers, TIME, DATE, AMB, square, temp }) => {
     const o = document.createElement('canvas'); o.width = L.PX; o.height = L.PX;
     const g = o.getContext('2d'); g.imageSmoothingEnabled = false;
     g.fillStyle = '#000'; g.fillRect(0, 0, L.PX, L.PX);
@@ -465,6 +471,7 @@ async function shot(file, { ambient = false, square = 0, ...scene } = {}) {
       };
       text('10:08', { k: TIME.k, col: ambient ? AMB.time : TIME.col, shadow: !ambient }, TIME.box);
       text('THU 22 OCT', { k: DATE.k, col: ambient ? AMB.date : DATE.col, shadow: !ambient }, DATE.box);
+      if (temp) text(temp.sample, { k: DATE.k, col: ambient ? AMB.date : DATE.col, shadow: !ambient }, temp.box);
       if (square) {
         const u = document.createElement('canvas'); u.width = u.height = L.PX * square;
         const ug = u.getContext('2d'); ug.imageSmoothingEnabled = false; ug.drawImage(o, 0, 0, u.width, u.height);
@@ -474,7 +481,7 @@ async function shot(file, { ambient = false, square = 0, ...scene } = {}) {
       g.globalCompositeOperation = 'destination-over'; g.fillStyle = '#000'; g.fillRect(0, 0, L.PX, L.PX);
       return o.toDataURL('image/png').split(',')[1];
     })();
-  }, { ambient, layers, TIME, DATE, AMB, square });
+  }, { ambient, layers, TIME, DATE, AMB, square, temp });
   save(file, b64);
 }
 // A row of the four phases for one weather, for the PR / docs (one 1704x426 image per weather).

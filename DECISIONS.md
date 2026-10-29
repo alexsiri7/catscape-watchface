@@ -208,8 +208,22 @@ and memory check, and art rendered from source. The differences are below.
   and the condition is rain-type; the sheltered rain never draws without it; under it the moments are the `_wet`
   sets (whose patch has the umbrella) and those never draw without it; and all 16 phase × rain-type scenes reach it.
 - **Memory:** active 83.2 MB → 86.0 MB (limit 100, same evaluator and flags as CI); ambient unchanged at 1.6 MB.
-- **Not done:** the optional temperature readout (the clock, date and moon already fill the face, and it would
-  need new glyphs and unit handling).
+- The temperature readout was left out here; the owner asked for it later (see "Temperature").
+
+## Temperature
+- **What:** the current temperature on its own line under the date, e.g. `12°`, `-3°`: `PartText` from
+  `[WEATHER.TEMPERATURE]` with the date's BitmapFont (×3, cream; the grey set in ambient). The value already
+  follows the watch's °C/°F setting, so there is no unit letter. Still WFF v2+ data, no permission or code.
+- **When:** inside a `Condition` on `[WEATHER.IS_AVAILABLE] && ![WEATHER.IS_ERROR]`, the same "weather is
+  available" test as the scenes, so without weather the line is simply empty. It sits outside the generated scene
+  block, so `make_scenes.py` doesn't touch it.
+- **Where:** box y 240–263, centred. The date's shadow ends at y 236 and the umbrella's apex starts at y 264, so it
+  never overlaps either. Like the time and date, it draws above the moments.
+- **Glyphs:** `-` and `°` added to both date glyph sets (`gd_minus`, `gd_deg`, `ad_minus`, `ad_deg`), from Press
+  Start 2P like the rest. Screenshots show a sample `12°` whenever the scene has weather (and in ambient).
+- **Renderer:** `render.mjs` takes an optional `CHROME_PATH` for hosts where Playwright's own Chromium can't be
+  downloaded. Re-rendering with a different Chromium changed the anti-aliased text in the thought-bubble frames and
+  the store icon/feature graphic by a few pixels; those were left at their previous renders.
 
 ## Play release
 - **Signing:** a `release` signingConfig built from env vars (`CATSCAPE_KEYSTORE_FILE`, passwords, alias), used
