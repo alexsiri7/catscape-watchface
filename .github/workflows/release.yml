@@ -6,6 +6,7 @@ name: Release
 # variable PLAY_RELEASE_STATUS overrides it). See README.md "Releasing to Google Play".
 #
 # - Manual run: uploads to Play by default; untick "Upload to Google Play" to only produce the signed AAB.
+# - Push to main touching what ends up in the AAB: builds and rolls out on wear:internal.
 # - Tag push (v*): builds and uploads, unless the repository variable PLAY_UPLOAD_ON_TAG is "false"
 #   (track: repository variable PLAY_TRACK, default wear:internal).
 # versionCode is the run number + 100 (versionCode 1 was the manual first upload).
@@ -23,6 +24,16 @@ on:
         default: wear:internal
   push:
     tags: ['v*']
+    branches: [main]
+    # Applies to the branch push only: GitHub doesn't evaluate path filters for tag pushes.
+    paths:
+      - 'watchface/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradle/**'
+      - 'gradlew'
+      - '.github/workflows/release.yml'
 
 concurrency:
   group: release
@@ -37,10 +48,10 @@ env:
   # google/watchface commit the WFF validator and memory-footprint tools are built from. Bump deliberately:
   #   git ls-remote https://github.com/google/watchface.git HEAD
   WATCHFACE_TOOLS_SHA: d1cdafa953c95d5554fc54df4bc3948befbefc4d
-  PLAY_UPLOAD: ${{ (github.event_name == 'workflow_dispatch' && inputs.play_upload) || (github.event_name == 'push' && vars.PLAY_UPLOAD_ON_TAG != 'false') }}
-  PLAY_TRACK: ${{ inputs.track || vars.PLAY_TRACK || 'wear:internal' }}
+  PLAY_UPLOAD: ${{ (github.event_name == 'workflow_dispatch' && inputs.play_upload) || (github.event_name == 'push' && (github.ref_type == 'branch' || vars.PLAY_UPLOAD_ON_TAG != 'false')) }}
+  PLAY_TRACK: ${{ inputs.track || (github.ref_type == 'tag' && vars.PLAY_TRACK) || 'wear:internal' }}
   # Internal-track releases roll out straight away; other tracks stay drafts to promote in Play Console.
-  PLAY_RELEASE_STATUS: ${{ vars.PLAY_RELEASE_STATUS || ((inputs.track || vars.PLAY_TRACK || 'wear:internal') == 'wear:internal' && 'completed' || 'draft') }}
+  PLAY_RELEASE_STATUS: ${{ vars.PLAY_RELEASE_STATUS || ((inputs.track || (github.ref_type == 'tag' && vars.PLAY_TRACK) || 'wear:internal') == 'wear:internal' && 'completed' || 'draft') }}
 
 jobs:
   release:
