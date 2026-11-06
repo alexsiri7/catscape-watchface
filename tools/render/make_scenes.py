@@ -300,13 +300,14 @@ def umbrella_errors(v, drawn, umbrella_scenes):
     return errs
 
 
-def check():
-    src = XML.read_text()
-    errors = []
+def _check_stale(src: str) -> list[str]:
     a, b = src.index(BEGIN) + len(BEGIN), src.index(END)
     if src[a:b].strip() != generate().strip():
-        errors.append("watchface.xml scene block is stale: run python3 tools/render/make_scenes.py")
-    root = ET.fromstring(src.encode())
+        return ["watchface.xml scene block is stale: run python3 tools/render/make_scenes.py"]
+    return []
+
+
+def _parse_groups(root: ET.Element) -> dict:
     groups = {}
     for g in root.iter("Group"):
         cond = g.find("Condition")
@@ -316,6 +317,27 @@ def check():
                  for e in cond.find("Expressions")}
         branches = [(*exprs[c.get("expression")], c) for c in cond.findall("Compare")]
         groups[g.get("name")] = (branches, cond.find("Default"))
+    return groups
+
+
+def _check_reachability(resources: set, seen: dict, umbrella_scenes: set) -> list[str]:
+    errors = []
+    missing = [r for r in sorted(resources) if not list(RES.glob(r + ".*"))]
+    if missing:
+        errors.append(f"missing drawables: {missing}")
+    want_umbrella = {(p, w) for p in PHASES for w in ("rain", "heavyrain", "storm", "sleet")}
+    if umbrella_scenes != want_umbrella:
+        errors.append(f"umbrella scenes {sorted(umbrella_scenes)} != every phase x rain-type weather")
+    if len(seen) != len(PHASES) * len(WEATHERS):
+        errors.append(f"only {len(seen)} of {len(PHASES) * len(WEATHERS)} phase x weather scenes reachable")
+    return errors
+
+
+def check():
+    src = XML.read_text()
+    errors = _check_stale(src)
+    root = ET.fromstring(src.encode())
+    groups = _parse_groups(root)
     for name in expected({"HOUR_0_23": 0, "WEATHER.IS_AVAILABLE": False, "WEATHER.IS_ERROR": False,
                           "WEATHER.IS_DAY": False, "WEATHER.HOURS.1.IS_AVAILABLE": False,
                           "WEATHER.HOURS.1.IS_DAY": False, "WEATHER.CONDITION": 0}):
@@ -346,14 +368,7 @@ def check():
         errors += umbrella_errors(v, drawn, umbrella_scenes)
         if len(errors) > 20:
             break
-    missing = [r for r in sorted(resources) if not list(RES.glob(r + ".*"))]
-    if missing:
-        errors.append(f"missing drawables: {missing}")
-    want_umbrella = {(p, w) for p in PHASES for w in ("rain", "heavyrain", "storm", "sleet")}
-    if umbrella_scenes != want_umbrella:
-        errors.append(f"umbrella scenes {sorted(umbrella_scenes)} != every phase x rain-type weather")
-    if len(seen) != len(PHASES) * len(WEATHERS):
-        errors.append(f"only {len(seen)} of {len(PHASES) * len(WEATHERS)} phase x weather scenes reachable")
+    errors += _check_reachability(resources, seen, umbrella_scenes)
     if errors:
         print("\n".join(errors[:20]))
         raise SystemExit(1)

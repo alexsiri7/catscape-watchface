@@ -280,6 +280,39 @@ def sql_problems(path: str, added: list[str], mig: dict) -> list[str]:
 # ── evaluation (pure apart from `fetch`; unit-tested) ────────────────────────
 
 
+def _deny_path_problem(path: str, paths: list[str], deny: list[str]) -> str | None:
+    hit = next((g for p in paths for g in deny if glob_match(p, g)), None)
+    return "%s: CI/deploy/infra path (%s)" % (path, hit) if hit else None
+
+
+def _sensitive_word_problem(path: str, paths: list[str], words: list[str], exempt: list[str]) -> str | None:
+    word = next((w for p in paths if not any(glob_match(p, g) for g in exempt)
+                 for w in words if w in p.lower()), None)
+    return "%s: secrets/auth-handling path (%r)" % (path, word) if word else None
+
+
+def _manifest_problems(f: dict, path: str, status: str, get) -> list[str]:
+    try:
+        base_text = get(f.get("previous_filename") or path, "base") if status != "added" else None
+        head_text = get(path, "head") if status != "removed" else None
+    except Exception as e:  # noqa: BLE001
+        return ["%s: could not read the manifest (%s)" % (path, e)]
+    return dependency_problems(path, base_text, head_text)
+
+
+def _added_lines(f: dict, path: str, status: str, get) -> tuple[list[str], str | None]:
+    """(added lines, problem). On a fetch failure, added is [] and problem is set."""
+    if f.get("patch") is not None:
+        return _patch_added(f["patch"]), None
+    if status == "renamed" and not f.get("changes"):
+        return [], None  # a pure rename adds no lines
+    try:
+        text = get(path, "head")
+    except Exception as e:  # noqa: BLE001
+        return [], "%s: no diff and could not read the file (%s)" % (path, e)
+    return (text or "").splitlines(), None
+
+
 def evaluate(files: list[dict], policy: dict, fetch=None) -> list[str]:
     """Problems with the PR's files (empty = pass).
 
@@ -304,23 +337,16 @@ def evaluate(files: list[dict], policy: dict, fetch=None) -> list[str]:
     for f in files:
         path, status = f["filename"], f["status"]
         paths = [path] + ([f["previous_filename"]] if f.get("previous_filename") else [])
-        hit = next((g for p in paths for g in deny if glob_match(p, g)), None)
-        if hit:
-            problems.append("%s: CI/deploy/infra path (%s)" % (path, hit))
+        problem = _deny_path_problem(path, paths, deny)
+        if problem:
+            problems.append(problem)
             continue
-        word = next((w for p in paths if not any(glob_match(p, g) for g in exempt)
-                     for w in words if w in p.lower()), None)
-        if word:
-            problems.append("%s: secrets/auth-handling path (%r)" % (path, word))
+        problem = _sensitive_word_problem(path, paths, words, exempt)
+        if problem:
+            problems.append(problem)
             continue
         if any(is_manifest(p) for p in paths):
-            try:
-                base_text = get(f.get("previous_filename") or path, "base") if status != "added" else None
-                head_text = get(path, "head") if status != "removed" else None
-            except Exception as e:  # noqa: BLE001
-                problems.append("%s: could not read the manifest (%s)" % (path, e))
-                continue
-            problems += dependency_problems(path, base_text, head_text)
+            problems += _manifest_problems(f, path, status, get)
             continue
         if status == "removed":
             continue
@@ -329,17 +355,10 @@ def evaluate(files: list[dict], policy: dict, fetch=None) -> list[str]:
         is_mig = any(glob_match(path, g) for g in mig.get("paths", []))
         if not pats and not is_mig:
             continue
-        if f.get("patch") is not None:
-            added = _patch_added(f["patch"])
-        elif status == "renamed" and not f.get("changes"):
-            added = []  # a pure rename adds no lines
-        else:
-            try:
-                text = get(path, "head")
-            except Exception as e:  # noqa: BLE001
-                problems.append("%s: no diff and could not read the file (%s)" % (path, e))
-                continue
-            added = (text or "").splitlines()
+        added, problem = _added_lines(f, path, status, get)
+        if problem:
+            problems.append(problem)
+            continue
         for pat in pats:
             line = next((l for l in added if re.search(pat, l)), None)
             if line is not None:

@@ -8,15 +8,13 @@ in Play Console.
 
 Env: PLAY_SERVICE_ACCOUNT_JSON, LISTING_LANGUAGE, PACKAGE_NAME.
 """
-import json
 import os
 import pathlib
 import sys
 
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
-from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
+
+from _play_api import build_service, open_edit
 
 PKG = os.environ.get("PACKAGE_NAME", "net.interstellarai.catscape")
 LANG = os.environ.get("LISTING_LANGUAGE") or "en-GB"
@@ -36,17 +34,9 @@ def main() -> None:
             sys.exit(f"{key} is {len(listing[key])} characters; Play allows {limit}")
     shots = sorted(IMAGES.glob("wearScreenshots/*.png"), key=lambda p: int(p.stem))
 
-    creds = service_account.Credentials.from_service_account_info(
-        json.loads(os.environ["PLAY_SERVICE_ACCOUNT_JSON"]), scopes=["https://www.googleapis.com/auth/androidpublisher"])
-    svc = build("androidpublisher", "v3", credentials=creds, cache_discovery=False)
-    try:
-        eid = svc.edits().insert(packageName=PKG, body={}).execute()["id"]
-    except HttpError as e:
-        if e.resp.status == 404:
-            print(f"::error::Play says package {PKG} was not found: create the app in Play Console and do the "
-                  "first upload by hand (README: Releasing to Google Play).")
-            sys.exit(1)
-        raise
+    svc = build_service(os.environ["PLAY_SERVICE_ACCOUNT_JSON"])
+    eid = open_edit(svc, PKG, f"Play says package {PKG} was not found: create the app in Play Console and do the "
+                    "first upload by hand (README: Releasing to Google Play).")["id"]
     default = svc.edits().details().get(packageName=PKG, editId=eid).execute().get("defaultLanguage")
     print(f"Edit {eid}; app default language {default}; uploading listing for {LANG}")
     if default != LANG:

@@ -30,13 +30,18 @@ def flatten(src: pathlib.Path, dst: pathlib.Path, size=None) -> None:
     print(f"{dst.relative_to(DST.parent.parent.parent.parent.parent)}: {out.size[0]}x{out.size[1]} RGB")
 
 
-flatten(SRC / "icon.png", DST / "icon.png", EXPECT["icon.png"])
-flatten(SRC / "feature_graphic.png", DST / "featureGraphic.png", EXPECT["featureGraphic.png"])
-shots = DST / "wearScreenshots"
-for old in shots.glob("*.png"):
-    old.unlink()
-for i, f in enumerate(sorted(SRC.glob("wear_*.png")), 1):
-    w, h = Image.open(f).size
-    if w != h or w < 384:
-        raise SystemExit(f"{f.name} is {w}x{h}; Wear screenshots must be square and at least 384 px")
-    flatten(f, shots / f"{i}.png")
+def main():
+    flatten(SRC / "icon.png", DST / "icon.png", EXPECT["icon.png"])
+    flatten(SRC / "feature_graphic.png", DST / "featureGraphic.png", EXPECT["featureGraphic.png"])
+    shots = DST / "wearScreenshots"
+    for old in shots.glob("*.png"):
+        old.unlink()
+    for i, f in enumerate(sorted(SRC.glob("wear_*.png")), 1):
+        w, h = Image.open(f).size
+        if w != h or w < 384:
+            raise SystemExit(f"{f.name} is {w}x{h}; Wear screenshots must be square and at least 384 px")
+        flatten(f, shots / f"{i}.png")
+
+
+if __name__ == "__main__":
+    main()
