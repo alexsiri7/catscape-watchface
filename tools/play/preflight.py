@@ -7,13 +7,12 @@ bundle uploaded by hand: the API then answers 404 "Package not found". That case
 
 Env: PLAY_SERVICE_ACCOUNT_JSON, PLAY_TRACK, PACKAGE_NAME. Writes to $GITHUB_STEP_SUMMARY when set.
 """
-import json
 import os
 import sys
 
-from google.oauth2 import service_account
-from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+
+from _play_api import build_service, open_edit
 
 PKG = os.environ.get("PACKAGE_NAME", "net.interstellarai.catscape")
 TRACK = os.environ.get("PLAY_TRACK", "wear:internal")
@@ -36,16 +35,13 @@ def main() -> None:
     raw = os.environ.get("PLAY_SERVICE_ACCOUNT_JSON", "")
     if not raw.strip():
         fail("PLAY_SERVICE_ACCOUNT_JSON is empty (Doppler config shared/watchfaces).")
-    creds = service_account.Credentials.from_service_account_info(
-        json.loads(raw), scopes=["https://www.googleapis.com/auth/androidpublisher"])
-    svc = build("androidpublisher", "v3", credentials=creds, cache_discovery=False)
+    svc = build_service(raw)
     try:
-        edit = svc.edits().insert(packageName=PKG, body={}).execute()
+        edit = open_edit(svc, PKG, f"Play says package {PKG} was not found. The app doesn't exist in Play Console "
+                          "yet, or has never had a bundle uploaded by hand. Create the app, upload the signed AAB "
+                          "artifact from this run manually once (README: Releasing to Google Play), then re-run "
+                          "with the Play upload on.", fail=fail)
     except HttpError as e:
-        if e.resp.status == 404:
-            fail(f"Play says package {PKG} was not found. The app doesn't exist in Play Console yet, or has "
-                 "never had a bundle uploaded by hand. Create the app, upload the signed AAB artifact from "
-                 "this run manually once (README: Releasing to Google Play), then re-run with the Play upload on.")
         if e.resp.status in (401, 403):
             fail(f"Play refused access to {PKG} (HTTP {e.resp.status}). Grant play-store-ci@imreli.iam.gserviceaccount.com "
                  "access to this app in Play Console (Users and permissions).")
