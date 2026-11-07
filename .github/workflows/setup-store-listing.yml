@@ -28,14 +28,17 @@ jobs:
           if [ -z "$DOPPLER_TOKEN" ]; then echo "::error::DOPPLER_TOKEN secret is not set."; exit 1; fi
 
       - name: Fetch Play credentials from Doppler
+        # Not injected into the environment: the upload step maps only the Play credentials (SEC-04).
+        id: doppler
         uses: dopplerhq/secrets-fetch-action@451892f16195f9ac360e1a5bcbf0b5fd0e957534 # v2.0.0
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
-          inject-env-vars: true
+          inject-env-vars: false
 
       - name: Upload listing
         env:
           LISTING_LANGUAGE: ${{ inputs.language }}
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ steps.doppler.outputs.PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
           pip install --quiet google-api-python-client==2.201.0 google-auth==2.62.1
           python3 tools/play/upload_listing.py

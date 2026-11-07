@@ -114,12 +114,19 @@ jobs:
           fi
 
       - name: Fetch the upload key and Play credentials from Doppler
+        # Not injected into the environment: each step below maps only the secrets it reads (SEC-04).
+        id: doppler
         uses: dopplerhq/secrets-fetch-action@451892f16195f9ac360e1a5bcbf0b5fd0e957534 # v2.0.0
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
-          inject-env-vars: true
+          inject-env-vars: false
 
       - name: Write the keystore
+        env:
+          CATSCAPE_KEYSTORE_BASE64: ${{ steps.doppler.outputs.CATSCAPE_KEYSTORE_BASE64 }}
+          CATSCAPE_KEYSTORE_PASSWORD: ${{ steps.doppler.outputs.CATSCAPE_KEYSTORE_PASSWORD }}
+          CATSCAPE_KEY_ALIAS: ${{ steps.doppler.outputs.CATSCAPE_KEY_ALIAS }}
+          CATSCAPE_KEY_PASSWORD: ${{ steps.doppler.outputs.CATSCAPE_KEY_PASSWORD }}
         run: |
           for v in CATSCAPE_KEYSTORE_BASE64 CATSCAPE_KEYSTORE_PASSWORD CATSCAPE_KEY_ALIAS CATSCAPE_KEY_PASSWORD; do
             if [ -z "${!v}" ]; then echo "::error::$v is missing from Doppler shared/watchfaces."; exit 1; fi
@@ -129,6 +136,10 @@ jobs:
 
       - name: Build the signed release bundle
         # versionCode = run number + 100: it must stay above 1, the manual first upload.
+        env:
+          CATSCAPE_KEYSTORE_PASSWORD: ${{ steps.doppler.outputs.CATSCAPE_KEYSTORE_PASSWORD }}
+          CATSCAPE_KEY_ALIAS: ${{ steps.doppler.outputs.CATSCAPE_KEY_ALIAS }}
+          CATSCAPE_KEY_PASSWORD: ${{ steps.doppler.outputs.CATSCAPE_KEY_PASSWORD }}
         run: |
           echo "VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))" >> "$GITHUB_ENV"
           export CATSCAPE_VERSION_CODE=$((GITHUB_RUN_NUMBER + 100))
@@ -139,6 +150,9 @@ jobs:
         # Play rejects a bundle signed with more than one certificate chain, and jarsigner alone isn't enough
         # (a debug-signed bundle also says "jar verified."). So: exactly one signature block, named after
         # the upload key alias, whose certificate matches the keystore. Not -strict: an upload key is self-signed.
+        env:
+          CATSCAPE_KEYSTORE_PASSWORD: ${{ steps.doppler.outputs.CATSCAPE_KEYSTORE_PASSWORD }}
+          CATSCAPE_KEY_ALIAS: ${{ steps.doppler.outputs.CATSCAPE_KEY_ALIAS }}
         run: |
           sigs=$(unzip -Z1 "$AAB" | grep -E '^META-INF/[^/]+\.(SF|RSA|DSA|EC)$' | sort | tr '\n' ' ')
           alias_uc=$(echo "$CATSCAPE_KEY_ALIAS" | tr '[:lower:]' '[:upper:]')
@@ -198,6 +212,8 @@ jobs:
 
       - name: Check Play will accept the upload
         if: env.PLAY_UPLOAD == 'true'
+        env:
+          PLAY_SERVICE_ACCOUNT_JSON: ${{ steps.doppler.outputs.PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
           pip install --quiet google-api-python-client==2.201.0 google-auth==2.62.1
           python3 tools/play/preflight.py
@@ -207,7 +223,7 @@ jobs:
         # Play accepts completed releases on the testing tracks while the app is unpublished. No mappingFile: there is no code.
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
-          serviceAccountJsonPlainText: ${{ env.PLAY_SERVICE_ACCOUNT_JSON }}
+          serviceAccountJsonPlainText: ${{ steps.doppler.outputs.PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: ${{ env.PACKAGE_NAME }}
           releaseFiles: ${{ env.AAB }}
           track: ${{ env.PLAY_TRACK }}
