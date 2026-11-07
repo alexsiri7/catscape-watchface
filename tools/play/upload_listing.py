@@ -10,6 +10,7 @@ Env: PLAY_SERVICE_ACCOUNT_JSON, LISTING_LANGUAGE, PACKAGE_NAME.
 """
 import os
 import pathlib
+import re
 import sys
 
 from googleapiclient.http import MediaFileUpload
@@ -18,6 +19,9 @@ from _play_api import build_service, open_edit
 
 PKG = os.environ.get("PACKAGE_NAME", "net.interstellarai.catscape")
 LANG = os.environ.get("LISTING_LANGUAGE") or "en-GB"
+# LANG becomes a path component, so anything but a plain BCP 47 tag could reach files outside the metadata folder.
+if not re.fullmatch(r"[a-z]{2,3}(-[A-Za-z0-9]{2,8})*", LANG):
+    sys.exit(f"LISTING_LANGUAGE {LANG!r} is not a language code like en-GB")
 BASE = pathlib.Path(__file__).resolve().parents[2] / "fastlane" / "metadata" / "android" / LANG
 IMAGES = BASE / "images"
 
