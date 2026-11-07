@@ -245,6 +245,10 @@ and memory check, and art rendered from source. The differences are below.
   reaches testers without a manual step; docs-, tools- and test-only merges don't cut a release. beta and
   production stay manual dispatches or promotions in Play Console. The `release` concurrency group queues runs from
   quick successive merges instead of racing them, and each run's versionCode (run number + 100) is higher.
+- **Who can release:** a tag push or a manual run must be started (and re-run) by the repository owner, checked as
+  the job's first step (SEC-09). A tag-protection ruleset isn't available on this private repo's plan, and an
+  `environment:` would make the factory's deploy check expect a deployment for every commit on main. Merges to main
+  need no gate: review already happened.
 - **Store art:** square (unmasked) screenshots from the same compositor as `docs/screenshots`, scaled ×2
   nearest-neighbour to 852 px; the icon (×16) and feature graphic (×4) are the game's sky, rooftops, Lyra and bird
   drawn by its own code, with the face's Press Start 2P glyphs. Play wants 24-bit PNGs, so `make_store.py`

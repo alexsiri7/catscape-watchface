@@ -5,10 +5,12 @@ name: Release
 # only when asked, uploaded to Google Play: rolled out on wear:internal, a draft on other tracks (repository
 # variable PLAY_RELEASE_STATUS overrides it). See README.md "Releasing to Google Play".
 #
-# - Manual run: uploads to Play by default; untick "Upload to Google Play" to only produce the signed AAB.
+# - Manual run (repository owner only): uploads to Play by default; untick "Upload to Google Play" to only produce
+#   the signed AAB.
 # - Push to main touching what ends up in the AAB: builds and rolls out on wear:internal.
-# - Tag push (v*): builds and uploads, unless the repository variable PLAY_UPLOAD_ON_TAG is "false"
-#   (track: repository variable PLAY_TRACK, default wear:internal).
+# - Tag push (v*) by the repository owner: builds and uploads, unless the repository variable PLAY_UPLOAD_ON_TAG is
+#   "false" (track: repository variable PLAY_TRACK, default wear:internal). Anyone else's tag push fails before
+#   building.
 # versionCode is the run number + 100 (versionCode 1 was the manual first upload).
 on:
   workflow_dispatch:
@@ -57,6 +59,20 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
+      - name: Require the repository owner for tag and manual releases
+        # A push to main ships what review merged; a v* tag or a manual run releases whatever it points at, so
+        # only the owner may start one (SEC-09). triggering_actor covers re-runs. Runs before any secret is in scope.
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ "$ACTOR" != "$OWNER" ] || [ "$TRIGGERING_ACTOR" != "$OWNER" ]; then
+            echo "::error::Only $OWNER can start a release from a v* tag or a manual run (started by $ACTOR, run by $TRIGGERING_ACTOR)."
+            exit 1
+          fi
+
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Choose the Play release status
