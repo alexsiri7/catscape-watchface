@@ -8,7 +8,6 @@ bundle uploaded by hand: the API then answers 404 "Package not found". That case
 Env: PLAY_SERVICE_ACCOUNT_JSON, PLAY_TRACK, PACKAGE_NAME. Writes to $GITHUB_STEP_SUMMARY when set.
 """
 import os
-import re
 import sys
 
 from googleapiclient.errors import HttpError
@@ -28,7 +27,8 @@ def summary(line: str) -> None:
 
 def fail(msg: str) -> None:
     print(f"::error title=Play upload not possible::{command_text(msg)}")
-    summary(f"**Play upload failed:** {re.sub(r'[\r\n]+', ' ', msg)}")
+    flat = msg.replace("\r", " ").replace("\n", " ")
+    summary(f"**Play upload failed:** {flat}")
     sys.exit(1)
 
 

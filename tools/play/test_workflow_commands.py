@@ -20,7 +20,7 @@ HOSTILE = "track 'x%0A::add-mask::y' 100%\r\n::stop-commands::token\n"
 ESCAPED = "track 'x%250A::add-mask::y' 100%25%0D%0A::stop-commands::token%0A"
 
 
-def load(name, stubs):
+def load_script(name, stubs):
     spec = importlib.util.spec_from_file_location(name, HERE / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     with mock.patch.dict(sys.modules, stubs):
@@ -35,9 +35,9 @@ def load_play_api():
     oauth2.service_account = None
     discovery = types.ModuleType("googleapiclient.discovery")
     discovery.build = None
-    return load("_play_api", {"google": types.ModuleType("google"), "google.oauth2": oauth2,
-                              "googleapiclient": types.ModuleType("googleapiclient"),
-                              "googleapiclient.discovery": discovery, "googleapiclient.errors": errors})
+    return load_script("_play_api", {"google": types.ModuleType("google"), "google.oauth2": oauth2,
+                                     "googleapiclient": types.ModuleType("googleapiclient"),
+                                     "googleapiclient.discovery": discovery, "googleapiclient.errors": errors})
 
 
 class WorkflowCommands(unittest.TestCase):
@@ -45,14 +45,15 @@ class WorkflowCommands(unittest.TestCase):
         self.play_api = load_play_api()
         errors = types.ModuleType("googleapiclient.errors")
         errors.HttpError = Exception
-        self.preflight = load("preflight", {"googleapiclient": types.ModuleType("googleapiclient"),
-                                            "googleapiclient.errors": errors, "_play_api": self.play_api})
+        self.preflight = load_script("preflight", {"googleapiclient": types.ModuleType("googleapiclient"),
+                                                   "googleapiclient.errors": errors, "_play_api": self.play_api})
         http = types.ModuleType("googleapiclient.http")
         http.MediaFileUpload = mock.MagicMock()
         env = {k: v for k, v in os.environ.items() if k != "LISTING_LANGUAGE"}
         with mock.patch.dict(os.environ, env, clear=True):
-            self.upload_listing = load("upload_listing", {"googleapiclient": types.ModuleType("googleapiclient"),
-                                                          "googleapiclient.http": http, "_play_api": self.play_api})
+            self.upload_listing = load_script("upload_listing", {
+                "googleapiclient": types.ModuleType("googleapiclient"), "googleapiclient.http": http,
+                "_play_api": self.play_api})
 
     def main_output(self, module, svc):
         out = io.StringIO()
@@ -83,7 +84,7 @@ class WorkflowCommands(unittest.TestCase):
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(path)}):
                 out = self.failure_output(self.preflight.fail, HOSTILE)
             self.assertEqual(out, f"::error title=Play upload not possible::{ESCAPED}\n")
-            self.assertEqual(path.read_text(), "**Play upload failed:** track 'x%0A::add-mask::y' 100% "
+            self.assertEqual(path.read_text(), "**Play upload failed:** track 'x%0A::add-mask::y' 100%  "
                                                "::stop-commands::token \n")
 
     def test_preflight_main_escapes_play_track_names(self):
