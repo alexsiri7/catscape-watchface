@@ -127,7 +127,9 @@ Manual runs upload by default; untick "Upload to Google Play" to only build the 
 (`wear:internal`, `wear:beta` or `wear:production`). Tag pushes upload unless the repository
 variable `PLAY_UPLOAD_ON_TAG` is `false`; the repository variable `PLAY_TRACK` overrides their track. Pushes to
 `main` always upload to `wear:internal`. Promote
-drafts in Play Console.
+drafts in Play Console. Only the repository owner can start a release by hand or by tag: when anyone else pushes a
+`v*` tag, runs the workflow by hand or re-runs such a run, it fails before building. Pushes to `main` (merged PRs)
+are unaffected.
 
 **Actions → Setup store listing** (`.github/workflows/setup-store-listing.yml`) pushes the listing text, icon,
 feature graphic and Wear OS screenshots from `fastlane/metadata/android/en-GB/` through the API (it replaces the
