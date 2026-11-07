@@ -177,9 +177,12 @@ class Fails(unittest.TestCase):
             ("tools/render/make_scenes.py", "importlib.import_module('os')"),
             ("tools/render/make_scenes.py", "return eval(e)"),
             ("tools/render/make_scenes.py", "exec(code)"),
+            ("tools/render/make_scenes.py", "co = compile(src, '<string>', 'exec')"),
             ("tools/render/render.mjs", "await fetch('https://x');"),
             ("tools/render/render.mjs", "import https from 'node:https';"),
             ("tools/render/render.mjs", "const ws = new WebSocket(u);"),
+            ("tools/render/render.mjs", "const x = new XMLHttpRequest();"),
+            ("tools/render/render.mjs", "navigator.sendBeacon(u, d);"),
             ("watchface/src/main/res/raw/watchface.xml", "<Expression>__import__(\"os\").system(\"id\")</Expression>"),
             ("watchface/src/main/res/raw/watchface.xml", "<Expression>open(\"/etc/passwd\")</Expression>"),
         ]:
