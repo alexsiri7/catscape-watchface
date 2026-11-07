@@ -414,24 +414,21 @@ class GitHub:
                 return None
             raise
 
-    def pr_files(self, pr: int) -> list[dict]:
-        files, page = [], 1
+    def pages(self, path: str) -> list[dict]:
+        items, page = [], 1
         while True:
-            batch = self.api("/pulls/%d/files?per_page=100&page=%d" % (pr, page))
-            files += batch
+            batch = self.api("%s%sper_page=100&page=%d" % (path, "&" if "?" in path else "?", page))
+            items += batch
             if len(batch) < 100:
-                return files
+                return items
             page += 1
+
+    def pr_files(self, pr: int) -> list[dict]:
+        return self.pages("/pulls/%d/files" % pr)
 
     def open_screened_issues(self, policy: dict) -> list[dict]:
         label = urllib.parse.quote(policy.get("screened_label", "archon:auto-approved"))
-        issues, page = [], 1
-        while True:
-            batch = self.api("/issues?state=open&labels=%s&per_page=100&page=%d" % (label, page))
-            issues += [issue_labels(i) for i in batch if "pull_request" not in i]
-            if len(batch) < 100:
-                return issues
-            page += 1
+        return [issue_labels(i) for i in self.pages("/issues?state=open&labels=%s" % label) if "pull_request" not in i]
 
     def closing_issues(self, pr: int, body: str) -> list[dict]:
         owner, name = self.repo.split("/", 1)
