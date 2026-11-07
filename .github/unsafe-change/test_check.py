@@ -287,6 +287,19 @@ class Applicability(unittest.TestCase):
         self.assertIn("#4", summary)
         self.assertNotIn("#7", summary)
 
+    def test_open_screened_issues_pages_through_and_skips_pull_requests(self):
+        label = [{"name": "archon:auto-approved"}]
+        pages = {1: [{"number": n, "labels": label} for n in range(100, 199)] + [{"number": 199, "labels": label, "pull_request": {}}],
+                 2: [{"number": 4, "labels": label}, {"number": 5, "labels": label, "pull_request": {}}]}
+        gh = check.GitHub("o/r", "t")
+        urls = []
+        gh.api = lambda url: urls.append(url) or pages[int(url.rsplit("page=", 1)[1])]
+        issues = gh.open_screened_issues(POLICY)
+        self.assertEqual([i["number"] for i in issues], list(range(100, 199)) + [4])
+        self.assertEqual(issues[-1], SCREENED_4)
+        self.assertIn("labels=archon%3Aauto-approved&", urls[0])
+        self.assertEqual(len(urls), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

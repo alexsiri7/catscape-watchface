@@ -387,6 +387,11 @@ def factory_branch(ref: str, policy: dict) -> bool:
 # ── GitHub I/O ───────────────────────────────────────────────────────────────
 
 
+def issue_labels(issue: dict) -> dict:
+    """The {number, labels} shape screened() reads, from a REST issue object."""
+    return {"number": issue["number"], "labels": [l["name"] for l in issue.get("labels", [])]}
+
+
 class GitHub:
     def __init__(self, repo: str, token: str):
         self.repo, self.token = repo, token
@@ -423,8 +428,7 @@ class GitHub:
         issues, page = [], 1
         while True:
             batch = self.api("/issues?state=open&labels=%s&per_page=100&page=%d" % (label, page))
-            issues += [{"number": i["number"], "labels": [l["name"] for l in i.get("labels", [])]}
-                       for i in batch if "pull_request" not in i]
+            issues += [issue_labels(i) for i in batch if "pull_request" not in i]
             if len(batch) < 100:
                 return issues
             page += 1
@@ -437,8 +441,7 @@ class GitHub:
         gql = self.api("https://api.github.com/graphql", json.dumps(q).encode())
         numbers = {n["number"] for n in gql["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]}
         numbers |= {int(m) for m in CLOSING_RE.findall(body or "")}
-        return [{"number": n, "labels": [l["name"] for l in self.api("/issues/%d" % n).get("labels", [])]}
-                for n in sorted(numbers)]
+        return [issue_labels(self.api("/issues/%d" % n)) for n in sorted(numbers)]
 
 
 def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[int, list[str], str]:
