@@ -1,0 +1,3 @@
+# Python dependencies of make_webp.py and make_store.py (make_scenes.py is stdlib-only).
+# Pinned: a version change here is a reviewed edit.
+Pillow==13.0.0

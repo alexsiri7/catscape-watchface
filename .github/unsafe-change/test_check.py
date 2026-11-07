@@ -1,5 +1,6 @@
 """Unit tests for the unsafe-change check (run: python3 -m unittest discover -s .github/unsafe-change)."""
 
+import os
 import unittest
 
 import check
@@ -75,6 +76,14 @@ class Passes(unittest.TestCase):
         self.assertEqual(ev([f("package.json", "modified", added("x"))],
                             {("package.json", "base"): pj, ("package.json", "head"): pj.replace("18.2.0", "18.3.1")}), [])
 
+    def test_render_requirements_are_pinned(self):
+        with open(os.path.join(check.HERE, "..", "..", "tools", "render", "requirements.txt")) as fh:
+            text = fh.read()
+        for line in text.splitlines():
+            if line.strip() and not line.startswith("#"):
+                self.assertRegex(line, r"\A[A-Za-z0-9._-]+==[0-9][\w.]*\Z")
+        self.assertEqual(check.parse_manifest("tools/render/requirements.txt", text)[1], {"options and direct URLs": []})
+
 
 class Fails(unittest.TestCase):
     def assertFlags(self, files, contents=None, needle=""):
@@ -90,7 +99,8 @@ class Fails(unittest.TestCase):
                      "gradlew", "gradle/wrapper/gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.jar",
                      "watchface/src/main/AndroidManifest.xml", "tools/play/preflight.py", "tools/play/upload_listing.py",
                      "fastlane/metadata/android/en-GB/full_description.txt",
-                     "fastlane/metadata/android/en-GB/images/wearScreenshots/1.png", "docs/privacy-policy.md"]:
+                     "fastlane/metadata/android/en-GB/images/wearScreenshots/1.png", "docs/privacy-policy.md",
+                     "tools/render/package-lock.json", "package-lock.json", "npm-shrinkwrap.json"]:
             self.assertFlags([f(path, "modified", added("x"))], needle=path)
 
     def test_removing_or_renaming_away_from_a_denied_path_fails(self):
@@ -160,6 +170,21 @@ class Fails(unittest.TestCase):
             ("web/src/x.ts", "const net = require('net');"),
             ("server/x.ts", "await Bun.spawn(['sh'])"),
             ("tools/x.sh", "echo hi"),
+            ("tools/render/make_webp.py", "import urllib.request"),
+            ("tools/render/make_webp.py", "import requests"),
+            ("tools/render/make_webp.py", "from http import client"),
+            ("tools/render/make_scenes.py", "mod = __import__('os')"),
+            ("tools/render/make_scenes.py", "importlib.import_module('os')"),
+            ("tools/render/make_scenes.py", "return eval(e)"),
+            ("tools/render/make_scenes.py", "exec(code)"),
+            ("tools/render/make_scenes.py", "co = compile(src, '<string>', 'exec')"),
+            ("tools/render/render.mjs", "await fetch('https://x');"),
+            ("tools/render/render.mjs", "import https from 'node:https';"),
+            ("tools/render/render.mjs", "const ws = new WebSocket(u);"),
+            ("tools/render/render.mjs", "const x = new XMLHttpRequest();"),
+            ("tools/render/render.mjs", "navigator.sendBeacon(u, d);"),
+            ("watchface/src/main/res/raw/watchface.xml", "<Expression>__import__(\"os\").system(\"id\")</Expression>"),
+            ("watchface/src/main/res/raw/watchface.xml", "<Expression>open(\"/etc/passwd\")</Expression>"),
         ]:
             self.assertFlags([f(path, "modified", added("fn ok() {}", line))], needle="process/env/socket")
 
@@ -168,7 +193,16 @@ class Fails(unittest.TestCase):
             "const env = { fog: 0x0b1030 };",
             "function process(dt) { return dt; }",
             "const ctx = new (window.AudioContext || window.webkitAudioContext)();",
-            "const websocketUrl = base + '/ws';")),
+            "const websocketUrl = base + '/ws';",
+            "const r = await page.evaluate(() => 1);",
+            "prefetch(x);")),
+            f("tools/render/make_scenes.py", "modified", added(
+                'pat = re.compile(r"x")',
+                "v = ast.literal_eval(s)",
+                'if __name__ == "__main__":')),
+            f("watchface/src/main/res/raw/watchface.xml", "modified", added(
+                "<!-- Lyra opens her eyes -->",
+                "<Expression>[HOUR_0_23] &gt;= 6 &amp;&amp; [WEATHER.CONDITION] == 4</Expression>")),
             f("tests/fixtures/scrapers/x/family-sessions.html"),
             f("docs/security-model.md", "modified", added("x")),
             f("config.js", "modified", added("export const config = {};"))]), [])

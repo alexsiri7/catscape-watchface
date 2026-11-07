@@ -12,8 +12,9 @@ something on the denylist in .github/unsafe-change.yml:
      except sensitive_path_exempt: fixtures, snapshots, docs);
   3. adds a NEW dependency (name or git/path/URL source) to a manifest, or
      edits package.json "scripts" / Cargo.toml [patch]/[replace]/build;
-  4. adds lines that run processes, read environment variables or open raw
-     sockets (code_patterns, per file extension);
+  4. adds lines that run processes, read environment variables, open raw
+     sockets, reach the network or evaluate code dynamically (code_patterns,
+     per file extension);
   5. adds migration SQL beyond ordinary changes in the app's own schema
      (migrations.deny_sql, schema-qualified names outside app_schemas).
 
