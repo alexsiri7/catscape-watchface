@@ -300,6 +300,14 @@ class Applicability(unittest.TestCase):
         self.assertIn("labels=archon%3Aauto-approved&", urls[0])
         self.assertEqual(len(urls), 2)
 
+    def test_closing_issues_joins_graphql_links_and_body_references(self):
+        issues = {4: {"number": 4, "labels": [{"name": "archon:auto-approved"}]},
+                  7: {"number": 7, "labels": [{"name": "archon:auto-approved"}, {"name": "archon:approved"}]}}
+        gql = {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": [{"number": 7}]}}}}}
+        gh = check.GitHub("o/r", "t")
+        gh.api = lambda url, data=None: gql if url.endswith("/graphql") else issues[int(url.rsplit("/", 1)[1])]
+        self.assertEqual(gh.closing_issues(1, "Fixes #7. Closes #4"), [SCREENED_4, APPROVED_7])
+
 
 if __name__ == "__main__":
     unittest.main()
