@@ -200,8 +200,8 @@ jobs:
       - name: Summary
         run: |
           {
-            echo "### Catscape watch face release ${{ github.run_number }}"
-            echo "- Signed AAB (versionCode $VERSION_CODE): artifact \`catscape-watchface-release-aab-${{ github.run_number }}\`"
+            echo "### Catscape watch face release $GITHUB_RUN_NUMBER"
+            echo "- Signed AAB (versionCode $VERSION_CODE): artifact \`catscape-watchface-release-aab-$GITHUB_RUN_NUMBER\`"
             if [ "$PLAY_UPLOAD" = "true" ]; then
               echo "- Play upload: on, track \`$PLAY_TRACK\`, status $PLAY_RELEASE_STATUS"
             else
