@@ -14,8 +14,14 @@ def build_service(sa_json: str):
     return build("androidpublisher", "v3", credentials=creds, cache_discovery=False)
 
 
+def command_text(value) -> str:
+    """Percent-encodes value for a GitHub Actions workflow command line, so a % or line break in it (say, in text
+    the Play API sent back) can't end the command or start a new one such as ::add-mask:: or ::stop-commands::."""
+    return str(value).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 def _default_fail(message: str) -> None:
-    print(f"::error::{message}")
+    print(f"::error::{command_text(message)}")
     sys.exit(1)
 
 

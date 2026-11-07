@@ -20,7 +20,7 @@ def load(language):
     http = types.ModuleType("googleapiclient.http")
     http.MediaFileUpload = object
     play_api = types.ModuleType("_play_api")
-    play_api.build_service = play_api.open_edit = None
+    play_api.build_service = play_api.command_text = play_api.open_edit = None
     stubs = {"googleapiclient": types.ModuleType("googleapiclient"), "googleapiclient.http": http,
              "_play_api": play_api}
     env = {k: v for k, v in os.environ.items() if k != "LISTING_LANGUAGE"}
