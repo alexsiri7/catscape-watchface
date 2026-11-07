@@ -227,5 +227,66 @@ class Screened(unittest.TestCase):
         self.assertFalse(check.glob_match("docs/ops/x.md", "ops/*"))
 
 
+class FakeGitHub:
+    def __init__(self, ref, files, linked=(), open_screened=()):
+        self.ref, self.files, self.linked, self.open_screened = ref, files, list(linked), list(open_screened)
+        self.listed_files = False
+
+    def api(self, url):
+        return {"body": "", "head": {"ref": self.ref, "sha": "h"}, "base": {"sha": "b"},
+                "changed_files": len(self.files)}
+
+    def closing_issues(self, pr, body):
+        return self.linked
+
+    def open_screened_issues(self, policy):
+        return self.open_screened
+
+    def pr_files(self, pr):
+        self.listed_files = True
+        return self.files
+
+    def content(self, path, ref):
+        return None
+
+
+SCREENED_4 = {"number": 4, "labels": ["archon:auto-approved"]}
+APPROVED_7 = {"number": 7, "labels": ["archon:auto-approved", "archon:approved"]}
+WORKFLOW = f(".github/workflows/build.yml", "modified", patch=added("x"))
+FACE = f("watchface/src/main/res/raw/watchface.xml", "modified", patch=added("<Group/>"))
+
+
+class Applicability(unittest.TestCase):
+    def test_an_unlinked_factory_pr_is_judged_while_a_screened_issue_is_open(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("#4", summary)
+        code, _, summary = check.check_pr(FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4]), 1, POLICY)
+        self.assertEqual(code, 0)
+        self.assertIn("ok", summary)
+
+    def test_a_factory_pr_is_not_applicable_while_no_screened_issue_is_open(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW])
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 0)
+        self.assertIn("not applicable (factory PR", summary)
+        self.assertFalse(gh.listed_files)
+
+    def test_other_branches_still_go_by_the_issues_they_close(self):
+        gh = FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4])
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 0)
+        self.assertIn("not applicable", summary)
+        self.assertFalse(gh.listed_files)
+
+    def test_linking_an_owner_approved_issue_does_not_exempt_a_factory_pr(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[APPROVED_7], open_screened=[SCREENED_4, APPROVED_7])
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("#4", summary)
+        self.assertNotIn("#7", summary)
+
+
 if __name__ == "__main__":
     unittest.main()
