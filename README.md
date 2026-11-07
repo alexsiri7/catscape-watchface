@@ -56,7 +56,7 @@ The release build is never signed with the debug key.
 Every bitmap is drawn by Catscape's own code (`reference/game.js`). The exceptions are the new loaf, stretch and sleep poses in `tools/render/lyra_poses.mjs`, which are drawn with the game's `drawSprite`, and the weather art (below). Don't edit the PNG/WebP files by hand.
 
 ```sh
-cd tools/render && npm install
+cd tools/render && npm install && pip install -r requirements.txt
 node render.mjs        # PNGs, glyphs, animation frames, docs/screenshots, Play art (uses Playwright Chromium)
 python3 make_webp.py   # packs frames into lossless animated WebP (Pillow)
 python3 make_store.py  # flattens the Play art into fastlane/metadata/android/en-GB/images/ (Pillow)
