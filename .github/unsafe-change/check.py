@@ -25,7 +25,10 @@ base branch: a PR cannot weaken the check that judges it. It never checks
 out or runs PR code; it reads the PR's file list, patches and manifest
 contents from the API as data.
 
-PRs that close no screened-only issue pass at once ("not applicable").
+Which issues a PR closes comes from its body, which its author writes. So a
+PR from a factory branch (factory_branch_prefix) is judged while any
+screened-only issue is open, whatever its body links. Other PRs that close no
+screened-only issue pass at once ("not applicable").
 
 Usage (CI): GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo PR_NUMBER=n check.py
 Dry run:    check.py --dry-run [--policy FILE] PR... (uses `gh auth token`,
@@ -377,7 +380,16 @@ def screened(issues: list[dict], policy: dict) -> list[int]:
             if screened_label in i["labels"] and approved_label not in i["labels"]]
 
 
+def factory_branch(ref: str, policy: dict) -> bool:
+    return ref.startswith(policy.get("factory_branch_prefix", "archon/"))
+
+
 # ── GitHub I/O ───────────────────────────────────────────────────────────────
+
+
+def issue_labels(issue: dict) -> dict:
+    """The {number, labels} shape screened() reads, from a REST issue object."""
+    return {"number": issue["number"], "labels": [l["name"] for l in issue.get("labels", [])]}
 
 
 class GitHub:
@@ -402,14 +414,21 @@ class GitHub:
                 return None
             raise
 
-    def pr_files(self, pr: int) -> list[dict]:
-        files, page = [], 1
+    def pages(self, path: str) -> list[dict]:
+        items, page = [], 1
         while True:
-            batch = self.api("/pulls/%d/files?per_page=100&page=%d" % (pr, page))
-            files += batch
+            batch = self.api("%s%sper_page=100&page=%d" % (path, "&" if "?" in path else "?", page))
+            items += batch
             if len(batch) < 100:
-                return files
+                return items
             page += 1
+
+    def pr_files(self, pr: int) -> list[dict]:
+        return self.pages("/pulls/%d/files" % pr)
+
+    def open_screened_issues(self, policy: dict) -> list[dict]:
+        label = urllib.parse.quote(policy.get("screened_label", "archon:auto-approved"))
+        return [issue_labels(i) for i in self.pages("/issues?state=open&labels=%s" % label) if "pull_request" not in i]
 
     def closing_issues(self, pr: int, body: str) -> list[dict]:
         owner, name = self.repo.split("/", 1)
@@ -419,15 +438,18 @@ class GitHub:
         gql = self.api("https://api.github.com/graphql", json.dumps(q).encode())
         numbers = {n["number"] for n in gql["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]}
         numbers |= {int(m) for m in CLOSING_RE.findall(body or "")}
-        return [{"number": n, "labels": [l["name"] for l in self.api("/issues/%d" % n).get("labels", [])]}
-                for n in sorted(numbers)]
+        return [issue_labels(self.api("/issues/%d" % n)) for n in sorted(numbers)]
 
 
 def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[int, list[str], str]:
     """(exit code, problems, summary line)."""
     pull = gh.api("/pulls/%d" % pr)
     nums = screened(gh.closing_issues(pr, pull.get("body") or ""), policy)
-    if not nums and not force:
+    factory = factory_branch(pull["head"]["ref"], policy)
+    unlinked = screened(gh.open_screened_issues(policy), policy) if factory and not nums and not force else []
+    if not nums and not unlinked and not force:
+        if factory:
+            return 0, [], "unsafe-change: not applicable (factory PR; no open issue that only automated screening vetted)"
         return 0, [], "unsafe-change: not applicable (the PR closes no issue that only automated screening vetted)"
     files = gh.pr_files(pr)
     shas = {"base": pull["base"]["sha"], "head": pull["head"]["sha"]}
@@ -435,10 +457,13 @@ def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[in
     if len(files) < pull.get("changed_files", 0):
         problems.append("the API listed %d of %d changed files" % (len(files), pull["changed_files"]))
     problems += evaluate(files, policy, lambda path, side: gh.content(path, shas[side]))
-    closes = ", ".join("#%d" % n for n in nums) or "(none; forced)"
+    if unlinked:
+        why = "links no screened issue; open screened-only issue(s): %s" % ", ".join("#%d" % n for n in unlinked)
+    else:
+        why = "closes %s" % (", ".join("#%d" % n for n in nums) or "(none; forced)")
     if problems:
-        return 1, problems, "unsafe-change: FAILED (closes %s):" % closes
-    return 0, [], "unsafe-change: ok — %d file(s), nothing on the denylist (closes %s)" % (len(files), closes)
+        return 1, problems, "unsafe-change: FAILED (%s):" % why
+    return 0, [], "unsafe-change: ok — %d file(s), nothing on the denylist (%s)" % (len(files), why)
 
 
 def main(argv: list[str]) -> int:

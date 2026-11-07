@@ -1,7 +1,8 @@
 # unsafe-change: denylist check for PRs built from issues that only the
 # factory's automated screening vetted (see .github/unsafe-change/check.py and
 # the policy .github/unsafe-change.yml). The factory's pr-maintenance merges
-# such a PR only when this check is green; anything else passes at once.
+# such a PR only when this check is green. Factory-branch PRs are judged while
+# any such issue is open, whatever their body links; anything else passes at once.
 #
 # pull_request_target on purpose: the checker and the policy come from the
 # base branch, so a PR cannot edit the check that judges it. The PR's code is

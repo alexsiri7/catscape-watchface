@@ -1,6 +1,7 @@
 # unsafe-change: denylist for PRs that close an issue only the factory's
 # automated screening vetted (label archon:auto-approved without the owner's
-# archon:approved; see interstellarai.net ops/cron/README.md "Trust model").
+# archon:approved; see interstellarai.net ops/cron/README.md "Trust model"),
+# and for factory PRs (factory_branch_prefix) that link none while one is open.
 #
 # Such a PR FAILS only if it does one of the things below; everything else
 # (app code, tests, fixtures, docs, templates, CSS, ordinary migrations in the
@@ -13,6 +14,11 @@
 
 screened_label: archon:auto-approved
 approved_label: archon:approved
+
+# PRs from branches with this prefix are factory PRs. Their body text cannot
+# vouch for them: one that links no screened-only issue while any is open is
+# judged as if it closed them.
+factory_branch_prefix: "archon/"
 
 # 1. CI, deploy, infra, build scripts and agent instructions. Any status
 #    (added, modified, removed, renamed from/to).

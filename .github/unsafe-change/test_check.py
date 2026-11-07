@@ -227,5 +227,87 @@ class Screened(unittest.TestCase):
         self.assertFalse(check.glob_match("docs/ops/x.md", "ops/*"))
 
 
+class FakeGitHub:
+    def __init__(self, ref, files, linked=(), open_screened=()):
+        self.ref, self.files, self.linked, self.open_screened = ref, files, list(linked), list(open_screened)
+        self.listed_files = False
+
+    def api(self, url):
+        return {"body": "", "head": {"ref": self.ref, "sha": "h"}, "base": {"sha": "b"},
+                "changed_files": len(self.files)}
+
+    def closing_issues(self, pr, body):
+        return self.linked
+
+    def open_screened_issues(self, policy):
+        return self.open_screened
+
+    def pr_files(self, pr):
+        self.listed_files = True
+        return self.files
+
+    def content(self, path, ref):
+        return None
+
+
+SCREENED_4 = {"number": 4, "labels": ["archon:auto-approved"]}
+APPROVED_7 = {"number": 7, "labels": ["archon:auto-approved", "archon:approved"]}
+WORKFLOW = f(".github/workflows/build.yml", "modified", patch=added("x"))
+FACE = f("watchface/src/main/res/raw/watchface.xml", "modified", patch=added("<Group/>"))
+
+
+class Applicability(unittest.TestCase):
+    def test_an_unlinked_factory_pr_is_judged_while_a_screened_issue_is_open(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("#4", summary)
+        code, _, summary = check.check_pr(FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4]), 1, POLICY)
+        self.assertEqual(code, 0)
+        self.assertIn("ok", summary)
+
+    def test_a_factory_pr_is_not_applicable_while_no_screened_issue_is_open(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW])
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 0)
+        self.assertIn("not applicable (factory PR", summary)
+        self.assertFalse(gh.listed_files)
+
+    def test_other_branches_still_go_by_the_issues_they_close(self):
+        gh = FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4])
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 0)
+        self.assertIn("not applicable", summary)
+        self.assertFalse(gh.listed_files)
+
+    def test_linking_an_owner_approved_issue_does_not_exempt_a_factory_pr(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[APPROVED_7], open_screened=[SCREENED_4, APPROVED_7])
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("#4", summary)
+        self.assertNotIn("#7", summary)
+
+    def test_open_screened_issues_pages_through_and_skips_pull_requests(self):
+        label = [{"name": "archon:auto-approved"}]
+        pages = {1: [{"number": n, "labels": label} for n in range(100, 199)] + [{"number": 199, "labels": label, "pull_request": {}}],
+                 2: [{"number": 4, "labels": label}, {"number": 5, "labels": label, "pull_request": {}}]}
+        gh = check.GitHub("o/r", "t")
+        urls = []
+        gh.api = lambda url: urls.append(url) or pages[int(url.rsplit("page=", 1)[1])]
+        issues = gh.open_screened_issues(POLICY)
+        self.assertEqual([i["number"] for i in issues], list(range(100, 199)) + [4])
+        self.assertEqual(issues[-1], SCREENED_4)
+        self.assertIn("labels=archon%3Aauto-approved&", urls[0])
+        self.assertEqual(len(urls), 2)
+
+    def test_closing_issues_joins_graphql_links_and_body_references(self):
+        issues = {4: {"number": 4, "labels": [{"name": "archon:auto-approved"}]},
+                  7: {"number": 7, "labels": [{"name": "archon:auto-approved"}, {"name": "archon:approved"}]}}
+        gql = {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": [{"number": 7}]}}}}}
+        gh = check.GitHub("o/r", "t")
+        gh.api = lambda url, data=None: gql if url.endswith("/graphql") else issues[int(url.rsplit("/", 1)[1])]
+        self.assertEqual(gh.closing_issues(1, "Fixes #7. Closes #4"), [SCREENED_4, APPROVED_7])
+
+
 if __name__ == "__main__":
     unittest.main()
