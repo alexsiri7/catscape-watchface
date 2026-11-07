@@ -1,5 +1,5 @@
-"""Unit tests for the workflow-command escaping in _play_api.py and preflight.py (run: python3 -m unittest discover
--s tools/play).
+"""Unit tests for the workflow-command escaping in _play_api.py, preflight.py and upload_listing.py (run: python3 -m
+unittest discover -s tools/play).
 
 The Play API client is stubbed, so these run without google-api-python-client or credentials.
 """
@@ -17,6 +17,7 @@ from unittest import mock
 
 HERE = pathlib.Path(__file__).resolve().parent
 HOSTILE = "track 'x%0A::add-mask::y' 100%\r\n::stop-commands::token\n"
+ESCAPED = "track 'x%250A::add-mask::y' 100%25%0D%0A::stop-commands::token%0A"
 
 
 def load(name, stubs):
@@ -46,6 +47,20 @@ class WorkflowCommands(unittest.TestCase):
         errors.HttpError = Exception
         self.preflight = load("preflight", {"googleapiclient": types.ModuleType("googleapiclient"),
                                             "googleapiclient.errors": errors, "_play_api": self.play_api})
+        http = types.ModuleType("googleapiclient.http")
+        http.MediaFileUpload = mock.MagicMock()
+        env = {k: v for k, v in os.environ.items() if k != "LISTING_LANGUAGE"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.upload_listing = load("upload_listing", {"googleapiclient": types.ModuleType("googleapiclient"),
+                                                          "googleapiclient.http": http, "_play_api": self.play_api})
+
+    def main_output(self, module, svc):
+        out = io.StringIO()
+        with mock.patch.object(module, "build_service", return_value=svc), \
+                mock.patch.object(module, "open_edit", return_value={"id": "edit1"}), \
+                mock.patch.dict(os.environ, {"PLAY_SERVICE_ACCOUNT_JSON": "{}"}), contextlib.redirect_stdout(out):
+            module.main()
+        return out.getvalue().splitlines()
 
     def failure_output(self, fail, msg):
         out = io.StringIO()
@@ -60,17 +75,31 @@ class WorkflowCommands(unittest.TestCase):
 
     def test_default_fail_prints_one_error_line(self):
         self.assertEqual(self.failure_output(self.play_api._default_fail, HOSTILE),
-                         "::error::track 'x%250A::add-mask::y' 100%25%0D%0A::stop-commands::token%0A\n")
+                         f"::error::{ESCAPED}\n")
 
     def test_preflight_fail_prints_one_error_line_and_one_summary_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = pathlib.Path(tmp) / "summary.md"
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(path)}):
                 out = self.failure_output(self.preflight.fail, HOSTILE)
-            self.assertEqual(out, "::error title=Play upload not possible::"
-                                  "track 'x%250A::add-mask::y' 100%25%0D%0A::stop-commands::token%0A\n")
+            self.assertEqual(out, f"::error title=Play upload not possible::{ESCAPED}\n")
             self.assertEqual(path.read_text(), "**Play upload failed:** track 'x%0A::add-mask::y' 100% "
                                                "::stop-commands::token \n")
+
+    def test_preflight_main_escapes_play_track_names(self):
+        svc = mock.MagicMock()
+        svc.edits().tracks().list().execute.return_value = {"tracks": [{"track": HOSTILE}]}
+        with mock.patch.object(self.preflight, "TRACK", HOSTILE):
+            lines = self.main_output(self.preflight, svc)
+        self.assertEqual(lines, [f"Play API OK for {self.preflight.PKG}; tracks: {ESCAPED}"])
+
+    def test_upload_listing_main_escapes_play_default_language(self):
+        svc = mock.MagicMock()
+        svc.edits().details().get().execute.return_value = {"defaultLanguage": HOSTILE}
+        lines = self.main_output(self.upload_listing, svc)
+        self.assertEqual(lines[:2], [f"Edit edit1; app default language {ESCAPED}; uploading listing for en-GB",
+                                     f"::warning::The app's default language is {ESCAPED}, not en-GB; this adds or "
+                                     "updates a en-GB translation."])
 
 
 if __name__ == "__main__":
