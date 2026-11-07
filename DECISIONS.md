@@ -235,10 +235,16 @@ and memory check, and art rendered from source. The differences are below.
 - **Validation of the bundle:** the WFF validator takes only XML, so CI extracts `res/raw/watchface.xml` from the
   AAB (raw resources are stored as is), confirms it matches the source and validates it. The memory-footprint
   tool reads the AAB directly.
-- **Play track:** `wear:internal`, status `draft` (Play accepts only drafts for an unpublished app). The app
+- **Play track:** `wear:internal`, status `completed` (rolled out to internal testers); other tracks get a
+  `draft` to promote in Play Console. The app
   has the Wear OS form factor enabled in Play Console, so its releases go to the Wear form-factor tracks
   (`wear:internal`, `wear:beta`, `wear:production`), not the standard ones; the manual versionCode 1 is on
   `wear:internal`. The track is a workflow input, and the preflight lists the app's real tracks.
+- **Release on merge:** every push to `main` that touches what ends up in the AAB (`watchface/`, the Gradle build
+  files and wrapper, the Release workflow) runs the Release workflow and rolls out on `wear:internal`, so a merge
+  reaches testers without a manual step; docs-, tools- and test-only merges don't cut a release. beta and
+  production stay manual dispatches or promotions in Play Console. The `release` concurrency group queues runs from
+  quick successive merges instead of racing them, and each run's versionCode (run number + 100) is higher.
 - **Store art:** square (unmasked) screenshots from the same compositor as `docs/screenshots`, scaled ×2
   nearest-neighbour to 852 px; the icon (×16) and feature graphic (×4) are the game's sky, rooftops, Lyra and bird
   drawn by its own code, with the face's Press Start 2P glyphs. Play wants 24-bit PNGs, so `make_store.py`

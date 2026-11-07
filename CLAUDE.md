@@ -43,12 +43,13 @@ files hold the detail, so don't repeat it here.
 
 ## Releasing (owner-run; don't trigger it)
 
-- `.github/workflows/release.yml` (**Actions → Release**, or a `v*` tag push) builds a **signed AAB** with the Play
-  upload key from Doppler, versionCode = **run number + 100**, checks the signature, re-runs the WFF validator and
-  the memory check on the bundle, and uploads it to Play as a **draft** on a **Wear OS form-factor track**
-  (`wear:internal` by default; `wear:beta`, `wear:production`). Don't push `v*` tags, and don't add an
-  `environment:` to the workflow: GitHub deployments would make the factory's deploy check expect one for every
-  commit on main.
+- `.github/workflows/release.yml` (**Actions → Release**, a `v*` tag push, or **any push to main touching what ends
+  up in the AAB**: `watchface/`, the Gradle files, the workflow itself) builds a **signed AAB** with the Play upload
+  key from Doppler, versionCode = **run number + 100**, checks the signature, re-runs the WFF validator and the
+  memory check on the bundle, and uploads it to Play on a **Wear OS form-factor track** (`wear:internal` by
+  default, rolled out as **completed**; `wear:beta`, `wear:production` as a **draft**). So merging such a PR ships
+  an internal-track release. Don't push `v*` tags, and don't add an `environment:` to the workflow: GitHub
+  deployments would make the factory's deploy check expect one for every commit on main.
 - Store listing (title, descriptions, icon, feature graphic, Wear screenshots) is in
   `fastlane/metadata/android/en-GB/`, pushed by **Actions → Setup store listing** (manual).
 

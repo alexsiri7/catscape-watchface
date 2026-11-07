@@ -107,7 +107,9 @@ password/alias vars are set. `CATSCAPE_VERSION_CODE` sets the versionCode (defau
 
 ### Every release (CI)
 
-Run **Actions → Release** (`.github/workflows/release.yml`), or push a `v*` tag. It:
+Every push to `main` that touches what ends up in the AAB (`watchface/`, the Gradle build files and wrapper, or the
+Release workflow itself) runs **Actions → Release** (`.github/workflows/release.yml`) and rolls the build out on
+`wear:internal`; docs-only merges don't. Run it by hand, or push a `v*` tag, for anything else. It:
 
 1. fetches the upload key from Doppler and builds `bundleRelease` with versionCode = run number + 100
    (always above the manual versionCode 1);
@@ -123,7 +125,8 @@ Run **Actions → Release** (`.github/workflows/release.yml`), or push a `v*` ta
 
 Manual runs upload by default; untick "Upload to Google Play" to only build the signed AAB, and pick the "Play track"
 (`wear:internal`, `wear:beta` or `wear:production`). Tag pushes upload unless the repository
-variable `PLAY_UPLOAD_ON_TAG` is `false`; the repository variable `PLAY_TRACK` overrides their track. Promote
+variable `PLAY_UPLOAD_ON_TAG` is `false`; the repository variable `PLAY_TRACK` overrides their track. Pushes to
+`main` always upload to `wear:internal`. Promote
 drafts in Play Console.
 
 **Actions → Setup store listing** (`.github/workflows/setup-store-listing.yml`) pushes the listing text, icon,
