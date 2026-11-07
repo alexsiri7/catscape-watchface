@@ -13,6 +13,7 @@ Usage:
   python3 make_scenes.py           # regenerate the block in watchface.xml, then check
   python3 make_scenes.py --check   # only check (CI): fails if the XML is stale or a scene is wrong
 """
+import ast
 import itertools
 import pathlib
 import re
@@ -256,12 +257,36 @@ def write_xml():
 
 
 # ---------------------------------------------------------------- check
+# WFF boolean expressions as this project writes them: [SOURCE] tokens, integers, comparisons, && || !( ) and
+# whitespace. Anything else is not a scene condition and must not reach compile().
+_EXPR_CHARS = re.compile(r"^[\sA-Z0-9_.\[\]()&|!=<>]+$")
+_EXPR_NODES = (ast.Expression, ast.BoolOp, ast.And, ast.Or, ast.UnaryOp, ast.Not,
+               ast.Compare, ast.Eq, ast.NotEq, ast.Lt, ast.LtE, ast.Gt, ast.GtE,
+               ast.Subscript, ast.Name, ast.Load, ast.Constant)
+_TOKEN = re.compile(r"[A-Z0-9_.]+")
+
+
 def to_python(expr):
+    """Compile a WFF condition to a Python code object that can only read v[...] and compare integers."""
+    if not expr or not _EXPR_CHARS.match(expr):
+        raise SystemExit(f"unsupported characters in {expr!r}")
     e = re.sub(r"\[([A-Z0-9_.]+)\]", lambda m: f'v["{m.group(1)}"]', expr)
     e = e.replace("&&", " and ").replace("||", " or ").replace("!(", " not (")
     if "!" in e:
         raise SystemExit(f"unsupported operator in {expr}")
-    return compile(e, "<expr>", "eval")
+    try:
+        tree = ast.parse(e, mode="eval")
+    except SyntaxError as exc:
+        raise SystemExit(f"invalid expression {expr!r}: {exc.msg}")
+    for node in ast.walk(tree):
+        if not isinstance(node, _EXPR_NODES):
+            raise SystemExit(f"unsupported syntax {type(node).__name__} in {expr}")
+        if isinstance(node, ast.Name) and node.id != "v":
+            raise SystemExit(f"unsupported name {node.id} in {expr}")
+        if isinstance(node, ast.Constant) and not (
+                type(node.value) is int or (isinstance(node.value, str) and _TOKEN.fullmatch(node.value))):
+            raise SystemExit(f"unsupported constant {node.value!r} in {expr}")
+    return compile(tree, "<expr>", "eval")
 
 
 def taken(code, srcs, v, strict):
@@ -273,7 +298,7 @@ def taken(code, srcs, v, strict):
             return False
         if not v["WEATHER.HOURS.1.IS_AVAILABLE"] and "WEATHER.HOURS.1.IS_DAY" in srcs:
             return False
-    return bool(eval(code, {}, {"v": v}))
+    return bool(eval(code, {"__builtins__": {}}, {"v": v}))
 
 
 # The umbrella (issue #8), checked from what the XML draws, independently of the reference model above
