@@ -12,7 +12,7 @@ import sys
 
 from googleapiclient.errors import HttpError
 
-from _play_api import build_service, open_edit
+from _play_api import build_service, command_text, open_edit
 
 PKG = os.environ.get("PACKAGE_NAME", "net.interstellarai.catscape")
 TRACK = os.environ.get("PLAY_TRACK", "wear:internal")
@@ -26,8 +26,9 @@ def summary(line: str) -> None:
 
 
 def fail(msg: str) -> None:
-    print(f"::error title=Play upload not possible::{msg}")
-    summary(f"**Play upload failed:** {msg}")
+    print(f"::error title=Play upload not possible::{command_text(msg)}")
+    flat = msg.replace("\r", " ").replace("\n", " ")
+    summary(f"**Play upload failed:** {flat}")
     sys.exit(1)
 
 
@@ -50,7 +51,7 @@ def main() -> None:
         tracks = [t["track"] for t in svc.edits().tracks().list(packageName=PKG, editId=edit["id"]).execute().get("tracks", [])]
     finally:
         svc.edits().delete(packageName=PKG, editId=edit["id"]).execute()
-    print(f"Play API OK for {PKG}; tracks: {', '.join(tracks) or '(none)'}")
+    print(command_text(f"Play API OK for {PKG}; tracks: {', '.join(tracks) or '(none)'}"))
     if TRACK not in tracks:
         fail(f"track '{TRACK}' is not one of this app's tracks ({', '.join(tracks) or 'none'}). "
              "Re-run with one of those (Wear OS form-factor tracks are wear:internal, wear:beta, wear:production).")

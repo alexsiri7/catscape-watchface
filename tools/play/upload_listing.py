@@ -15,7 +15,7 @@ import sys
 
 from googleapiclient.http import MediaFileUpload
 
-from _play_api import build_service, open_edit
+from _play_api import build_service, command_text, open_edit
 
 PKG = os.environ.get("PACKAGE_NAME", "net.interstellarai.catscape")
 LANG = os.environ.get("LISTING_LANGUAGE") or "en-GB"
@@ -42,9 +42,10 @@ def main() -> None:
     eid = open_edit(svc, PKG, f"Play says package {PKG} was not found: create the app in Play Console and do the "
                     "first upload by hand (README: Releasing to Google Play).")["id"]
     default = svc.edits().details().get(packageName=PKG, editId=eid).execute().get("defaultLanguage")
-    print(f"Edit {eid}; app default language {default}; uploading listing for {LANG}")
+    print(command_text(f"Edit {eid}; app default language {default}; uploading listing for {LANG}"))
     if default != LANG:
-        print(f"::warning::The app's default language is {default}, not {LANG}; this adds or updates a {LANG} translation.")
+        warning = f"The app's default language is {default}, not {LANG}; this adds or updates a {LANG} translation."
+        print(f"::warning::{command_text(warning)}")
 
     svc.edits().listings().update(packageName=PKG, editId=eid, language=LANG, body=listing).execute()
     print("Listing text updated")

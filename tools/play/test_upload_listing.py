@@ -3,13 +3,13 @@
 The Play API client is stubbed, so these run without google-api-python-client or credentials.
 """
 
-import importlib.util
 import os
 import pathlib
-import sys
 import types
 import unittest
 from unittest import mock
+
+from test_workflow_commands import load_script
 
 HERE = pathlib.Path(__file__).resolve().parent
 METADATA = HERE.parents[1] / "fastlane" / "metadata" / "android"
@@ -20,17 +20,14 @@ def load(language):
     http = types.ModuleType("googleapiclient.http")
     http.MediaFileUpload = object
     play_api = types.ModuleType("_play_api")
-    play_api.build_service = play_api.open_edit = None
+    play_api.build_service = play_api.command_text = play_api.open_edit = None
     stubs = {"googleapiclient": types.ModuleType("googleapiclient"), "googleapiclient.http": http,
              "_play_api": play_api}
     env = {k: v for k, v in os.environ.items() if k != "LISTING_LANGUAGE"}
     if language is not None:
         env["LISTING_LANGUAGE"] = language
-    spec = importlib.util.spec_from_file_location("upload_listing", HERE / "upload_listing.py")
-    module = importlib.util.module_from_spec(spec)
-    with mock.patch.dict(sys.modules, stubs), mock.patch.dict(os.environ, env, clear=True):
-        spec.loader.exec_module(module)
-    return module
+    with mock.patch.dict(os.environ, env, clear=True):
+        return load_script("upload_listing", stubs)
 
 
 class ListingLanguage(unittest.TestCase):
