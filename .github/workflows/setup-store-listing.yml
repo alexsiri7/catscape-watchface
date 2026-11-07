@@ -37,5 +37,5 @@ jobs:
         env:
           LISTING_LANGUAGE: ${{ inputs.language }}
         run: |
-          pip install --quiet google-api-python-client google-auth
+          pip install --quiet google-api-python-client==2.201.0 google-auth==2.62.1
           python3 tools/play/upload_listing.py
