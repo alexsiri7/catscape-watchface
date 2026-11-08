@@ -38,11 +38,7 @@ jobs:
       - name: Check the APK's merged manifest has no code and no permissions
         run: |
           source .github/scripts/check-manifest-privacy.sh
-          aapt2="$ANDROID_HOME/build-tools/37.0.0/aapt2"
-          apk=watchface/build/outputs/apk/debug/watchface-debug.apk
-          has_code=$("$aapt2" dump xmltree --file AndroidManifest.xml "$apk" | sed -n 's/.*:hasCode(0x0101000c)=//p')
-          perms=$("$aapt2" dump permissions "$apk" | { grep -v '^package:' || true; } | paste -sd' ')
-          check_manifest_privacy APK "$has_code" "$perms"
+          check_manifest_privacy APK watchface/build/outputs/apk/debug/watchface-debug.apk
 
       - name: Build WFF validator and memory footprint tools (google/watchface HEAD)
         run: |

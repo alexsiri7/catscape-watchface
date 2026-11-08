@@ -116,8 +116,7 @@ Release workflow itself) runs **Actions → Release** (`.github/workflows/releas
    (always above the manual versionCode 1);
 2. checks the signature: `jarsigner -verify`, exactly one signature block (`META-INF/UPLOAD.SF`/`.RSA`, as Play
    rejects bundles signed by more than one certificate chain), and the certificate's SHA-256 equals the keystore's;
-3. checks the bundle's merged manifest has `hasCode="false"` and no `uses-permission`/`permission` entries (SEC-14),
-   with a bundletool pinned by `BUNDLETOOL_VERSION`/`BUNDLETOOL_SHA256`;
+3. checks the bundle's merged manifest has `hasCode="false"` and no `uses-permission`/`permission` entries (SEC-14);
 4. extracts `base/res/raw/watchface.xml` from the AAB, checks it is identical to the source and runs the WFF v5
    validator on it (the validator only takes XML), then runs the memory-footprint evaluator on the AAB itself
    (it reads bundles directly; it is the check Play runs);
