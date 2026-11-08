@@ -29,6 +29,12 @@ jobs:
       - name: Check the time-of-day / weather scene conditions
         run: python3 tools/render/make_scenes.py --check
 
+      - name: Python unit tests (tools/play, tools/render)
+        run: |
+          pip install --quiet pillow==11.3.0
+          python3 -m unittest discover -s tools/play
+          python3 -m unittest discover -s tools/render
+
       - name: Build debug APK
         run: ./gradlew --no-daemon assembleDebug
 
