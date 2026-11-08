@@ -10,7 +10,7 @@
 # base branch, so a PR cannot edit the check that judges it. The PR's code is
 # never checked out or run; the checker reads the file list, patches and
 # manifest contents from the API as data. The token's only write is
-# pull-requests, used to label a PR that does not pass needs-owner-review
+# pull-requests, used to label a PR that does not pass `hold` and comment why
 # (see check.py).
 name: unsafe-change
 

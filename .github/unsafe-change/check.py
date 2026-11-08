@@ -46,9 +46,11 @@ GITHUB_TOKEN start no workflow, so they trigger no recheck.
 pr-maintenance reads that check only for a PR that links an issue whose
 labels alone say screened-only: not for one whose `archon:approved` an
 account outside `approvers` added, nor for a factory PR that links none.
-So any verdict but a pass, in either mode, also labels the PR
-needs-owner-review, which pr-maintenance skips before reading checks. Only
-the owner removes it; a later pass does not.
+So any verdict but a pass, in either mode, also labels the PR `hold`, which
+pr-maintenance skips before reading checks, and comments why, mentioning the
+approvers: pr-maintenance tells no one about a PR it skips. If the label
+cannot be added, the comment says so. Only the owner removes the label; a
+later pass does not.
 
 Usage (CI): GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo PR_NUMBER=n check.py
 Recheck:    GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo check.py --recheck
@@ -85,8 +87,9 @@ REQUIREMENTS_RE = re.compile(r"requirements[^/]*\.txt$")
 # Must equal pr-maintenance's UNSAFE_CHANGE_CHECK, which reads both check runs
 # and commit statuses of this name.
 STATUS_CONTEXT = "unsafe-change"
-# Must equal pr-maintenance's TRUST_HELD_LABEL.
-HELD_LABEL = "needs-owner-review"
+# pr-maintenance's HOLD_LABEL, a literal there (its other hold label comes
+# from the environment).
+HELD_LABEL = "hold"
 API_ATTEMPTS = 3
 
 
@@ -482,8 +485,23 @@ class GitHub:
             body["target_url"] = target_url
         self.api("/statuses/%s" % sha, json.dumps(body).encode())
 
-    def hold(self, pr: int) -> None:
-        self.api("/issues/%d/labels" % pr, json.dumps({"labels": [HELD_LABEL]}).encode())
+    def hold(self, pr: int, reason: str, owners: list[str]) -> None:
+        """Label the PR HELD_LABEL and comment why, mentioning owners; nothing
+        if it already carries the label. If the label cannot be added, the
+        comment says so and the error is raised."""
+        mention = " ".join("@" + o for o in owners)
+        try:
+            if any(l["name"] == HELD_LABEL for l in self.pages("/issues/%d/labels" % pr)):
+                return
+            self.api("/issues/%d/labels" % pr, json.dumps({"labels": [HELD_LABEL]}).encode())
+        except Exception as e:
+            self.comment(pr, "%s %s\n\nCould not label this PR `%s` (%s), so pr-maintenance may merge it: "
+                             "add the label by hand." % (mention, reason, HELD_LABEL, e))
+            raise
+        self.comment(pr, "%s %s\n\nLabelled `%s`." % (mention, reason, HELD_LABEL))
+
+    def comment(self, pr: int, body: str) -> None:
+        self.api("/issues/%d/comments" % pr, json.dumps({"body": body.strip()}).encode())
 
     def vetted(self, issues: list[dict], policy: dict) -> list[dict]:
         """issues, minus an approved_label that no account in `approvers` added."""
@@ -542,7 +560,7 @@ def recheck(gh: GitHub, policy: dict, target_url: str = "") -> int:
     1 if a PR could not be judged (it gets an `error` status) or its verdict
     could not be published; a held PR is a verdict, not a failure.
     """
-    failed = 0
+    failed, owners = 0, policy.get("approvers") or []
     for pr in gh.open_prs():
         n = pr["number"]
         try:
@@ -554,10 +572,10 @@ def recheck(gh: GitHub, policy: dict, target_url: str = "") -> int:
         print("#%d %s %s" % (n, state, summary))
         for p in problems:
             print("    - " + p)
-        failed |= _publish("status", lambda: gh.post_status(
-            pr["head"]["sha"], state, " ".join([summary] + problems[:1]), target_url))
+        description = " ".join([summary] + problems[:1])
+        failed |= _publish("status", lambda: gh.post_status(pr["head"]["sha"], state, description, target_url))
         if state != "success":
-            failed |= _publish("hold label", lambda: gh.hold(n))
+            failed |= _publish("hold label", lambda: gh.hold(n, description, owners))
     return failed
 
 
@@ -599,16 +617,18 @@ def main(argv: list[str]) -> int:
             os.environ.get("GITHUB_SERVER_URL", "https://github.com"), os.environ["GITHUB_REPOSITORY"], run) if run else ""
         return recheck(gh, load_policy(), target_url)
     pr = int(os.environ["PR_NUMBER"])
+    policy = load_policy()
+    owners = policy.get("approvers") or []
     try:
-        code, problems, summary = check_pr(gh, pr, load_policy())
-    except Exception:
-        gh.hold(pr)
+        code, problems, summary = check_pr(gh, pr, policy)
+    except Exception as e:
+        gh.hold(pr, "unsafe-change: could not evaluate (%r)" % e, owners)
         raise
     print(summary)
     for p in problems:
         print("  - " + p)
     if code:
-        gh.hold(pr)
+        gh.hold(pr, "\n".join([summary] + ["- " + p for p in problems]), owners)
     return code
 
 

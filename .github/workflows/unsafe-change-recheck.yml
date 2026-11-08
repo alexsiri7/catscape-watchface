@@ -4,8 +4,8 @@
 # main's checker and publish the verdict as a commit status in the same
 # `unsafe-change` context on the PR's head; the factory's pr-maintenance merges
 # only when every `unsafe-change` entry passes. A PR that does not pass is also
-# labelled needs-owner-review (see check.py). Runs main's code only (issues and
-# push events); never checks out or runs PR code.
+# labelled `hold`, with a comment saying why (see check.py). Runs main's code
+# only (issues and push events); never checks out or runs PR code.
 name: unsafe-change-recheck
 
 on:
