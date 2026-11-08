@@ -31,32 +31,13 @@ jobs:
         run: python3 tools/render/make_scenes.py --check
 
       - name: Build debug APK
-        # Retried: services.gradle.org downloads time out now and then (#44).
         run: |
-          retry() {
-            for attempt in 1 2 3; do
-              if "$@"; then return 0; fi
-              if [ "$attempt" -lt 3 ]; then
-                echo "::warning::$1 failed (attempt $attempt of 3), retrying in $((attempt * 60))s"
-                sleep $((attempt * 60))
-              fi
-            done
-            return 1
-          }
+          source .github/scripts/retry.sh
           retry ./gradlew --no-daemon assembleDebug
 
       - name: Build WFF validator and memory footprint tools (google/watchface HEAD)
         run: |
-          retry() {
-            for attempt in 1 2 3; do
-              if "$@"; then return 0; fi
-              if [ "$attempt" -lt 3 ]; then
-                echo "::warning::$1 failed (attempt $attempt of 3), retrying in $((attempt * 60))s"
-                sleep $((attempt * 60))
-              fi
-            done
-            return 1
-          }
+          source .github/scripts/retry.sh
           git clone --depth 1 https://github.com/google/watchface.git "$RUNNER_TEMP/watchface"
           (cd "$RUNNER_TEMP/watchface/third_party/wff" && retry ./gradlew --no-daemon -q :specification:validator:executable-jar)
           (cd "$RUNNER_TEMP/watchface/play-validations" && retry ./gradlew --no-daemon -q :memory-footprint:executable-jar)

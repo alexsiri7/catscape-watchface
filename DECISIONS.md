@@ -95,8 +95,8 @@ and memory check, and art rendered from source. The differences are below.
 - Local and CI: build, the WFF v5 validator (PASSED), the memory-footprint evaluator (PASS, active limit 100 MB,
   ambient 10 MB).
 - CI (`build.yml`) caches Gradle through `setup-java`'s `cache: gradle` and retries each `./gradlew` call up to
-  three times, because downloads from services.gradle.org time out now and then (#44). The Release workflow is
-  unchanged: it builds from scratch.
+  three times (`.github/scripts/retry.sh`), because downloads from services.gradle.org time out now and then (#44).
+  The Release workflow is unchanged: it builds from scratch.
 - Rendered composites in `docs/screenshots/` (active, each moment mid-play, including stretch and loaf, and ambient) were checked by eye for crisp
   pixels and layout. Since issue #5 they also include `scenes/<weather>.png` (each weather at dawn, day, dusk and
   night) and `scenes/moments_day.png` / `moments_rain.png` / `moments_rain_night.png`, composited from the real layer PNGs and frames.
