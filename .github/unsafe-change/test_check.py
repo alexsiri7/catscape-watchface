@@ -1,5 +1,7 @@
 """Unit tests for the unsafe-change check (run: python3 -m unittest discover -s .github/unsafe-change)."""
 
+import contextlib
+import io
 import os
 import unittest
 
@@ -283,6 +285,9 @@ class FakeGitHub:
     def content(self, path, ref):
         return None
 
+    def vetted(self, issues, policy):
+        return issues
+
 
 SCREENED_4 = {"number": 4, "labels": ["archon:auto-approved"]}
 APPROVED_7 = {"number": 7, "labels": ["archon:auto-approved", "archon:approved"]}
@@ -341,6 +346,94 @@ class Applicability(unittest.TestCase):
         gh = check.GitHub("o/r", "t")
         gh.api = lambda url, data=None: gql if url.endswith("/graphql") else issues[int(url.rsplit("/", 1)[1])]
         self.assertEqual(gh.closing_issues(1, "Fixes #7. Closes #4"), [SCREENED_4, APPROVED_7])
+
+
+def labeled(label, login, event="labeled"):
+    return {"event": event, "actor": {"login": login}, "label": {"name": label}}
+
+
+OWNER_THEN_FACTORY = [labeled("archon:approved", "alexsiri7"), labeled("bug", "alexsiri7-factory"),
+                      labeled("archon:approved", "alexsiri7-factory", "unlabeled"),
+                      labeled("archon:approved", "alexsiri7-factory")]
+
+
+def events_github(events_by_issue):
+    gh = check.GitHub("o/r", "t")
+    gh.fetched = []
+    gh.pages = lambda path: gh.fetched.append(path) or events_by_issue[int(path.split("/")[2])]
+    return gh
+
+
+class Approvers(unittest.TestCase):
+    def test_approver_is_whoever_last_added_the_label(self):
+        self.assertEqual(check.approver(OWNER_THEN_FACTORY, "archon:approved"), "alexsiri7-factory")
+        self.assertEqual(check.approver(OWNER_THEN_FACTORY[:3], "archon:approved"), "alexsiri7")
+        self.assertIsNone(check.approver([labeled("bug", "alexsiri7")], "archon:approved"))
+
+    def test_only_an_approvers_approval_counts(self):
+        by_owner = {"number": 7, "labels": ["archon:auto-approved", "archon:approved"]}
+        by_factory = {"number": 8, "labels": ["archon:auto-approved", "archon:approved"]}
+        gh = events_github({7: OWNER_THEN_FACTORY[:3], 8: OWNER_THEN_FACTORY})
+        vetted = gh.vetted([by_owner, by_factory, SCREENED_4], POLICY)
+        self.assertEqual(vetted[0], by_owner)
+        self.assertEqual(check.screened(vetted, POLICY), [8, 4])
+        self.assertEqual(by_factory["labels"], ["archon:auto-approved", "archon:approved"])
+        self.assertEqual(len(gh.fetched), 2)
+
+    def test_without_approvers_any_approval_counts(self):
+        policy = {k: v for k, v in POLICY.items() if k != "approvers"}
+        gh = events_github({})
+        self.assertEqual(gh.vetted([APPROVED_7], policy), [APPROVED_7])
+        self.assertEqual(gh.fetched, [])
+
+    def test_a_factory_approved_issue_holds_a_pr_that_closes_it(self):
+        class Vetting(FakeGitHub):
+            vetted = check.GitHub.vetted
+            pages = staticmethod(lambda path: OWNER_THEN_FACTORY)
+        code, _, summary = check.check_pr(Vetting("archon/task-x", [WORKFLOW], linked=[APPROVED_7]), 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("closes #7", summary)
+
+
+class Recheck(unittest.TestCase):
+    def test_every_open_pr_gets_a_status_for_its_current_verdict(self):
+        prs = {1: [WORKFLOW], 2: [FACE], 3: None}
+
+        class Sweep(FakeGitHub):
+            def __init__(self):
+                super().__init__("archon/task-x", [], open_screened=[SCREENED_4])
+                self.posted = []
+
+            def open_prs(self):
+                return [{"number": n, "head": {"sha": "sha%d" % n}} for n in prs]
+
+            def api(self, url):
+                n = int(url.rsplit("/", 1)[1])
+                if prs[n] is None:
+                    raise OSError("api down")
+                self.files = prs[n]
+                return super().api(url)
+
+            def post_status(self, sha, state, description, target_url=""):
+                self.posted.append((sha, state, description, target_url))
+
+        gh = Sweep()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.recheck(gh, POLICY, "https://x/run"), 1)
+        self.assertEqual([(sha, state) for sha, state, _, _ in gh.posted],
+                         [("sha1", "failure"), ("sha2", "success"), ("sha3", "error")])
+        self.assertIn(".github/workflows/build.yml", gh.posted[0][2])
+        self.assertIn("OSError", gh.posted[2][2])
+        self.assertEqual({u for *_, u in gh.posted}, {"https://x/run"})
+
+    def test_post_status_uses_the_unsafe_change_context_and_github_limits(self):
+        gh = check.GitHub("o/r", "t")
+        sent = []
+        gh.api = lambda url, data=None: sent.append((url, check.json.loads(data)))
+        gh.post_status("abc", "failure", "x" * 200)
+        gh.post_status("abc", "success", "ok", "https://x/run")
+        self.assertEqual(sent[0], ("/statuses/abc", {"state": "failure", "context": "unsafe-change", "description": "x" * 140}))
+        self.assertEqual(sent[1][1]["target_url"], "https://x/run")
 
 
 if __name__ == "__main__":

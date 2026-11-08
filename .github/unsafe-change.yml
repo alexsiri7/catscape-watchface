@@ -14,6 +14,10 @@
 
 screened_label: archon:auto-approved
 approved_label: archon:approved
+# Accounts whose archon:approved counts. The label is honoured only when the
+# last `labeled` event that added it was by one of these (GitHub cannot
+# restrict who applies a label). Absent or empty: anyone's counts.
+approvers: [alexsiri7]
 
 # PRs from branches with this prefix are factory PRs. Their body text cannot
 # vouch for them: one that links no screened-only issue while any is open is

@@ -3,6 +3,8 @@
 # the policy .github/unsafe-change.yml). The factory's pr-maintenance merges
 # such a PR only when this check is green. Factory-branch PRs are judged while
 # any such issue is open, whatever their body links; anything else passes at once.
+# unsafe-change-recheck.yml re-publishes the verdict when issue labels or the
+# checker/policy on main change.
 #
 # pull_request_target on purpose: the checker and the policy come from the
 # base branch, so a PR cannot edit the check that judges it. The PR's code is
