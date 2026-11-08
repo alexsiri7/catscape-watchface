@@ -1,7 +1,11 @@
 """Unit tests for the unsafe-change check (run: python3 -m unittest discover -s .github/unsafe-change)."""
 
+import contextlib
+import io
 import os
 import unittest
+import urllib.error
+from unittest import mock
 
 import check
 
@@ -283,6 +287,13 @@ class FakeGitHub:
     def content(self, path, ref):
         return None
 
+    def vetted(self, issues, policy):
+        return issues
+
+    def hold(self, pr, reason, owners):
+        self.held = getattr(self, "held", []) + [pr]
+        self.hold_reasons = getattr(self, "hold_reasons", []) + [(reason, owners)]
+
 
 SCREENED_4 = {"number": 4, "labels": ["archon:auto-approved"]}
 APPROVED_7 = {"number": 7, "labels": ["archon:auto-approved", "archon:approved"]}
@@ -341,6 +352,245 @@ class Applicability(unittest.TestCase):
         gh = check.GitHub("o/r", "t")
         gh.api = lambda url, data=None: gql if url.endswith("/graphql") else issues[int(url.rsplit("/", 1)[1])]
         self.assertEqual(gh.closing_issues(1, "Fixes #7. Closes #4"), [SCREENED_4, APPROVED_7])
+
+
+def labeled(label, login, event="labeled"):
+    return {"event": event, "actor": {"login": login}, "label": {"name": label}}
+
+
+OWNER_THEN_FACTORY = [labeled("archon:approved", "alexsiri7"), labeled("bug", "alexsiri7-factory"),
+                      labeled("archon:approved", "alexsiri7-factory", "unlabeled"),
+                      labeled("archon:approved", "alexsiri7-factory")]
+
+
+def events_github(events_by_issue):
+    gh = check.GitHub("o/r", "t")
+    gh.fetched = []
+    gh.pages = lambda path: gh.fetched.append(path) or events_by_issue[int(path.split("/")[2])]
+    return gh
+
+
+class Approvers(unittest.TestCase):
+    def test_approver_is_whoever_last_added_the_label(self):
+        self.assertEqual(check.approver(OWNER_THEN_FACTORY, "archon:approved"), "alexsiri7-factory")
+        self.assertEqual(check.approver(OWNER_THEN_FACTORY[:3], "archon:approved"), "alexsiri7")
+        self.assertIsNone(check.approver([labeled("bug", "alexsiri7")], "archon:approved"))
+
+    def test_only_an_approvers_approval_counts(self):
+        by_owner = {"number": 7, "labels": ["archon:auto-approved", "archon:approved"]}
+        by_factory = {"number": 8, "labels": ["archon:auto-approved", "archon:approved"]}
+        gh = events_github({7: OWNER_THEN_FACTORY[:3], 8: OWNER_THEN_FACTORY})
+        vetted = gh.vetted([by_owner, by_factory, SCREENED_4], POLICY)
+        self.assertEqual(vetted[0], by_owner)
+        self.assertEqual(check.screened(vetted, POLICY), [8, 4])
+        self.assertEqual(by_factory["labels"], ["archon:auto-approved", "archon:approved"])
+        self.assertEqual(len(gh.fetched), 2)
+
+    def test_without_approvers_any_approval_counts(self):
+        policy = {k: v for k, v in POLICY.items() if k != "approvers"}
+        gh = events_github({})
+        self.assertEqual(gh.vetted([APPROVED_7], policy), [APPROVED_7])
+        self.assertEqual(gh.fetched, [])
+
+    def test_a_factory_approved_issue_holds_a_pr_that_closes_it(self):
+        class Vetting(FakeGitHub):
+            vetted = check.GitHub.vetted
+            pages = staticmethod(lambda path: OWNER_THEN_FACTORY)
+        code, _, summary = check.check_pr(Vetting("archon/task-x", [WORKFLOW], linked=[APPROVED_7]), 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("closes #7", summary)
+
+    def test_an_unauthorized_approval_still_holds_an_unlinked_factory_pr(self):
+        class Vetting(FakeGitHub):
+            vetted = check.GitHub.vetted
+            pages = staticmethod(lambda path: OWNER_THEN_FACTORY)
+        gh = Vetting("archon/task-x", [WORKFLOW], open_screened=[
+            {"number": 8, "labels": ["archon:auto-approved", "archon:approved"]}])
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("#8", summary)
+
+
+class Recheck(unittest.TestCase):
+    def test_every_open_pr_gets_a_status_for_its_current_verdict(self):
+        prs = {1: [WORKFLOW], 2: [FACE], 3: None}
+
+        class Sweep(FakeGitHub):
+            def __init__(self):
+                super().__init__("archon/task-x", [], open_screened=[SCREENED_4])
+                self.posted = []
+
+            def open_prs(self):
+                return [{"number": n, "head": {"sha": "sha%d" % n}} for n in prs]
+
+            def api(self, url):
+                n = int(url.rsplit("/", 1)[1])
+                if prs[n] is None:
+                    raise OSError("api down")
+                self.files = prs[n]
+                return super().api(url)
+
+            def post_status(self, sha, state, description, target_url=""):
+                self.posted.append((sha, state, description, target_url))
+
+        gh = Sweep()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.recheck(gh, POLICY, "https://x/run"), 1)
+        self.assertEqual([(sha, state) for sha, state, _, _ in gh.posted],
+                         [("sha1", "failure"), ("sha2", "success"), ("sha3", "error")])
+        self.assertIn(".github/workflows/build.yml", gh.posted[0][2])
+        self.assertIn("OSError", gh.posted[2][2])
+        self.assertEqual({u for *_, u in gh.posted}, {"https://x/run"})
+        self.assertEqual(gh.held, [1, 3])
+
+    def test_a_publish_failure_does_not_stop_the_rest_of_the_sweep(self):
+        class Sweep(FakeGitHub):
+            def __init__(self):
+                super().__init__("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+                self.posted = []
+
+            def open_prs(self):
+                return [{"number": 1, "head": {"sha": "sha1"}}, {"number": 2, "head": {"sha": "sha2"}}]
+
+            def post_status(self, sha, state, description, target_url=""):
+                if sha == "sha1":
+                    raise OSError("rate limited")
+                self.posted.append((sha, state))
+
+        gh = Sweep()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.recheck(gh, POLICY), 1)
+        self.assertEqual(gh.posted, [("sha2", "failure")])
+        self.assertEqual(gh.held, [1, 2])
+
+    def test_a_hold_failure_does_not_stop_the_rest_of_the_sweep(self):
+        class Sweep(FakeGitHub):
+            def __init__(self):
+                super().__init__("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+                self.posted = []
+
+            def open_prs(self):
+                return [{"number": 1, "head": {"sha": "sha1"}}, {"number": 2, "head": {"sha": "sha2"}}]
+
+            def post_status(self, sha, state, description, target_url=""):
+                self.posted.append((sha, state))
+
+            def hold(self, pr, reason, owners):
+                if pr == 1:
+                    raise OSError("rate limited")
+                super().hold(pr, reason, owners)
+
+        gh = Sweep()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.recheck(gh, POLICY), 1)
+        self.assertEqual(gh.posted, [("sha1", "failure"), ("sha2", "failure")])
+        self.assertEqual(gh.held, [2])
+        reason, owners = gh.hold_reasons[0]
+        self.assertIn(".github/workflows/build.yml", reason)
+        self.assertEqual(owners, POLICY["approvers"])
+
+    def test_post_status_uses_the_unsafe_change_context_and_github_limits(self):
+        gh = check.GitHub("o/r", "t")
+        sent = []
+        gh.api = lambda url, data=None: sent.append((url, check.json.loads(data)))
+        gh.post_status("abc", "failure", "x" * 200)
+        gh.post_status("abc", "success", "ok", "https://x/run")
+        self.assertEqual(sent[0], ("/statuses/abc", {"state": "failure", "context": "unsafe-change", "description": "x" * 140}))
+        self.assertEqual(sent[1][1]["target_url"], "https://x/run")
+
+
+class Main(unittest.TestCase):
+    def run_main(self, gh):
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "PR_NUMBER": "1"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(check, "GitHub", lambda repo, token: gh), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return check.main([])
+
+    def test_a_pr_that_does_not_pass_is_held(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+        self.assertEqual(self.run_main(gh), 1)
+        self.assertEqual(gh.held, [1])
+        self.assertIn(".github/workflows/build.yml", gh.hold_reasons[0][0])
+
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+        gh.pr_files = mock.Mock(side_effect=OSError("api down"))
+        with self.assertRaises(OSError):
+            self.run_main(gh)
+        self.assertEqual(gh.held, [1])
+        self.assertIn("api down", gh.hold_reasons[0][0])
+
+        gh = FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4])
+        self.assertEqual(self.run_main(gh), 0)
+        self.assertFalse(hasattr(gh, "held"))
+
+
+class Api(unittest.TestCase):
+    def call(self, *outcomes):
+        def urlopen(req, timeout):
+            out = outcomes[len(calls)]
+            calls.append(req.full_url)
+            if isinstance(out, Exception):
+                raise out
+            return contextlib.nullcontext(io.BytesIO(out))
+        calls = []
+        with mock.patch.object(check.urllib.request, "urlopen", urlopen), mock.patch.object(check.time, "sleep"):
+            try:
+                return check.GitHub("o/r", "t").api("/x"), len(calls)
+            except Exception as e:  # noqa: BLE001
+                return e, len(calls)
+
+    @staticmethod
+    def http(code):
+        return urllib.error.HTTPError("u", code, "m", {}, None)
+
+    def test_transient_failures_are_retried(self):
+        self.assertEqual(self.call(self.http(502), TimeoutError(), b'{"a": 1}'), ({"a": 1}, 3))
+        self.assertEqual(self.call(self.http(429), b"[]"), ([], 2))
+
+    def test_client_errors_and_a_third_failure_are_raised(self):
+        err, calls = self.call(self.http(404))
+        self.assertEqual((err.code, calls), (404, 1))
+        err, calls = self.call(self.http(500), self.http(503), urllib.error.URLError("down"))
+        self.assertEqual((type(err), calls), (urllib.error.URLError, 3))
+
+
+class Hold(unittest.TestCase):
+    def github(self, labels, fail_label=False):
+        gh = check.GitHub("o/r", "t")
+        gh.sent = []
+
+        def api(url, data=None):
+            if data is None:
+                return [{"name": l} for l in labels]
+            body = check.json.loads(data)
+            if fail_label and "labels" in body:
+                raise urllib.error.HTTPError("u", 403, "forbidden", {}, None)
+            gh.sent.append((url, body))
+        gh.api = api
+        return gh
+
+    def test_a_pr_is_labelled_hold_and_the_owners_are_told_why(self):
+        gh = self.github(["archon"])
+        gh.hold(5, "unsafe-change: FAILED (closes #4): .github/x", ["alexsiri7"])
+        self.assertEqual(gh.sent[0], ("/issues/5/labels", {"labels": ["hold"]}))
+        url, body = gh.sent[1]
+        self.assertEqual(url, "/issues/5/comments")
+        self.assertTrue(body["body"].startswith("@alexsiri7 unsafe-change: FAILED (closes #4): .github/x"))
+        self.assertEqual(len(gh.sent), 2)
+
+    def test_a_held_pr_is_left_alone(self):
+        gh = self.github(["hold"])
+        gh.hold(5, "why", ["alexsiri7"])
+        self.assertEqual(gh.sent, [])
+
+    def test_a_failed_label_is_reported_in_a_comment_and_raised(self):
+        gh = self.github([], fail_label=True)
+        with self.assertRaises(urllib.error.HTTPError):
+            gh.hold(5, "why", ["alexsiri7"])
+        [(url, body)] = gh.sent
+        self.assertEqual(url, "/issues/5/comments")
+        self.assertIn("@alexsiri7 why", body["body"])
+        self.assertIn("Could not label this PR `hold`", body["body"])
 
 
 if __name__ == "__main__":

@@ -1,0 +1,47 @@
+# unsafe-change recheck: the unsafe-change check (unsafe-change.yml) judges a
+# PR on PR events only, but its verdict also depends on issue labels and on
+# the checker/policy on main. When either changes, re-judge every open PR with
+# main's checker and publish the verdict as a commit status in the same
+# `unsafe-change` context on the PR's head; the factory's pr-maintenance merges
+# only when every `unsafe-change` entry passes. A PR that does not pass is also
+# labelled `hold`, with a comment saying why (see check.py). Runs main's code
+# only (issues and push events); never checks out or runs PR code.
+name: unsafe-change-recheck
+
+on:
+  issues:
+    types: [opened, reopened, closed, labeled, unlabeled]
+  push:
+    branches: [main]
+    paths:
+      - ".github/unsafe-change.yml"
+      - ".github/unsafe-change/**"
+      - ".github/workflows/unsafe-change.yml"
+      - ".github/workflows/unsafe-change-recheck.yml"
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: read
+  statuses: write
+
+concurrency:
+  group: unsafe-change-recheck
+  cancel-in-progress: true
+
+jobs:
+  # Not named unsafe-change: its runs attach to main's commit, not to a PR.
+  recheck:
+    name: unsafe-change-recheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Self-test the checker
+        run: python3 -m unittest discover -s .github/unsafe-change
+      - name: Re-judge open PRs
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 .github/unsafe-change/check.py --recheck

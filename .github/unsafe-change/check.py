@@ -31,7 +31,30 @@ PR from a factory branch (factory_branch_prefix) is judged while any
 screened-only issue is open, whatever its body links. Other PRs that close no
 screened-only issue pass at once ("not applicable").
 
+An `archon:approved` counts only when the policy's `approvers` include the
+account whose `labeled` event last added it (GitHub cannot restrict who
+applies a label); otherwise the issue stays screened-only.
+
+A verdict also depends on issue labels and on the checker and policy on the
+base branch, which change without a PR event. unsafe-change-recheck.yml
+re-judges every open PR when they do (issue events, pushes to main touching
+the check) and publishes the verdict as a commit status in the same
+`unsafe-change` context on the PR's head; pr-maintenance requires every
+entry of that name to pass. Label changes made with a workflow's
+GITHUB_TOKEN start no workflow, so they trigger no recheck.
+
+pr-maintenance reads that check only for a PR that links an issue whose
+labels alone say screened-only: not for one whose `archon:approved` an
+account outside `approvers` added, nor for a factory PR that links none.
+So any verdict but a pass, in either mode, also labels the PR `hold`, which
+pr-maintenance skips before reading checks, and comments why, mentioning the
+approvers: pr-maintenance tells no one about a PR it skips. If the label
+cannot be added, the comment says so. Only the owner removes the label; a
+later pass does not.
+
 Usage (CI): GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo PR_NUMBER=n check.py
+Recheck:    GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo check.py --recheck
+            (judges every open PR and posts its commit status)
 Dry run:    check.py --dry-run [--policy FILE] PR... (uses `gh auth token`,
             treats every PR as screened; prints the verdict per PR)
 """
@@ -45,6 +68,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -59,6 +83,14 @@ CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b
 
 MANIFESTS = ("Cargo.toml", "package.json", "pyproject.toml", "go.mod", "pubspec.yaml")
 REQUIREMENTS_RE = re.compile(r"requirements[^/]*\.txt$")
+
+# Must equal pr-maintenance's UNSAFE_CHANGE_CHECK, which reads both check runs
+# and commit statuses of this name.
+STATUS_CONTEXT = "unsafe-change"
+# pr-maintenance's HOLD_LABEL, a literal there (its other hold label comes
+# from the environment).
+HELD_LABEL = "hold"
+API_ATTEMPTS = 3
 
 
 def load_policy(path: str = POLICY_PATH) -> dict:
@@ -381,6 +413,12 @@ def screened(issues: list[dict], policy: dict) -> list[int]:
             if screened_label in i["labels"] and approved_label not in i["labels"]]
 
 
+def approver(events: list[dict], label: str) -> str | None:
+    """The login of whoever last added `label`, from an issue's events."""
+    adds = [e for e in events if e.get("event") == "labeled" and (e.get("label") or {}).get("name") == label]
+    return (adds[-1].get("actor") or {}).get("login") if adds else None
+
+
 def factory_branch(ref: str, policy: dict) -> bool:
     return ref.startswith(policy.get("factory_branch_prefix", "archon/"))
 
@@ -404,8 +442,15 @@ class GitHub:
             "Accept": "application/vnd.github.raw" if raw else "application/vnd.github+json",
             "User-Agent": "unsafe-change-check",
         })
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return r.read().decode() if raw else json.load(r)
+        for attempt in range(1, API_ATTEMPTS + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return r.read().decode() if raw else json.load(r)
+            except (urllib.error.URLError, TimeoutError) as e:
+                status = getattr(e, "code", None)
+                if attempt == API_ATTEMPTS or (status is not None and status < 500 and status != 429):
+                    raise
+                time.sleep(2 ** attempt)
 
     def content(self, path: str, ref: str) -> str | None:
         try:
@@ -431,6 +476,46 @@ class GitHub:
         label = urllib.parse.quote(policy.get("screened_label", "archon:auto-approved"))
         return [issue_labels(i) for i in self.pages("/issues?state=open&labels=%s" % label) if "pull_request" not in i]
 
+    def open_prs(self) -> list[dict]:
+        return self.pages("/pulls?state=open")
+
+    def post_status(self, sha: str, state: str, description: str, target_url: str = "") -> None:
+        body = {"state": state, "context": STATUS_CONTEXT, "description": description[:140]}
+        if target_url:
+            body["target_url"] = target_url
+        self.api("/statuses/%s" % sha, json.dumps(body).encode())
+
+    def hold(self, pr: int, reason: str, owners: list[str]) -> None:
+        """Label the PR HELD_LABEL and comment why, mentioning owners; nothing
+        if it already carries the label. If the label cannot be added, the
+        comment says so and the error is raised."""
+        mention = " ".join("@" + o for o in owners)
+        try:
+            if any(l["name"] == HELD_LABEL for l in self.pages("/issues/%d/labels" % pr)):
+                return
+            self.api("/issues/%d/labels" % pr, json.dumps({"labels": [HELD_LABEL]}).encode())
+        except Exception as e:
+            self.comment(pr, "%s %s\n\nCould not label this PR `%s` (%s), so pr-maintenance may merge it: "
+                             "add the label by hand." % (mention, reason, HELD_LABEL, e))
+            raise
+        self.comment(pr, "%s %s\n\nLabelled `%s`." % (mention, reason, HELD_LABEL))
+
+    def comment(self, pr: int, body: str) -> None:
+        self.api("/issues/%d/comments" % pr, json.dumps({"body": body.strip()}).encode())
+
+    def vetted(self, issues: list[dict], policy: dict) -> list[dict]:
+        """issues, minus an approved_label that no account in `approvers` added."""
+        approvers = {a.lower() for a in policy.get("approvers") or []}
+        label = policy.get("approved_label", "archon:approved")
+        if not approvers:
+            return issues
+        out = []
+        for i in issues:
+            if label in i["labels"] and (approver(self.pages("/issues/%d/events" % i["number"]), label) or "").lower() not in approvers:
+                i = {**i, "labels": [l for l in i["labels"] if l != label]}
+            out.append(i)
+        return out
+
     def closing_issues(self, pr: int, body: str) -> list[dict]:
         owner, name = self.repo.split("/", 1)
         q = {"query": "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p)"
@@ -445,9 +530,10 @@ class GitHub:
 def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[int, list[str], str]:
     """(exit code, problems, summary line)."""
     pull = gh.api("/pulls/%d" % pr)
-    nums = screened(gh.closing_issues(pr, pull.get("body") or ""), policy)
+    nums = screened(gh.vetted(gh.closing_issues(pr, pull.get("body") or ""), policy), policy)
     factory = factory_branch(pull["head"]["ref"], policy)
-    unlinked = screened(gh.open_screened_issues(policy), policy) if factory and not nums and not force else []
+    unlinked = (screened(gh.vetted(gh.open_screened_issues(policy), policy), policy)
+                if factory and not nums and not force else [])
     if not nums and not unlinked and not force:
         if factory:
             return 0, [], "unsafe-change: not applicable (factory PR; no open issue that only automated screening vetted)"
@@ -465,6 +551,42 @@ def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[in
     if problems:
         return 1, problems, "unsafe-change: FAILED (%s):" % why
     return 0, [], "unsafe-change: ok — %d file(s), nothing on the denylist (%s)" % (len(files), why)
+
+
+def recheck(gh: GitHub, policy: dict, target_url: str = "") -> int:
+    """Judge every open PR, post its verdict as a commit status and hold it
+    unless it passed.
+
+    1 if a PR could not be judged (it gets an `error` status) or its verdict
+    could not be published; a held PR is a verdict, not a failure.
+    """
+    failed, owners = 0, policy.get("approvers") or []
+    for pr in gh.open_prs():
+        n = pr["number"]
+        try:
+            code, problems, summary = check_pr(gh, n, policy)
+            state = "failure" if code else "success"
+        except Exception as e:  # noqa: BLE001 — an unjudged PR fails closed
+            failed, problems, state = 1, [repr(e)], "error"
+            summary = "unsafe-change: could not evaluate (%s)" % type(e).__name__
+        print("#%d %s %s" % (n, state, summary))
+        for p in problems:
+            print("    - " + p)
+        description = " ".join([summary] + problems[:1])
+        failed |= _publish("status", lambda: gh.post_status(pr["head"]["sha"], state, description, target_url))
+        if state != "success":
+            failed |= _publish("hold label", lambda: gh.hold(n, description, owners))
+    return failed
+
+
+def _publish(what: str, post) -> int:
+    """0 once post() succeeded; 1, logged, if it raised."""
+    try:
+        post()
+        return 0
+    except Exception as e:  # noqa: BLE001
+        print("    could not post the %s (%s)" % (what, e))
+        return 1
 
 
 def main(argv: list[str]) -> int:
@@ -489,10 +611,24 @@ def main(argv: list[str]) -> int:
         print("%d of %d would be held" % (held, len(args)))
         return 0
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
-    code, problems, summary = check_pr(gh, int(os.environ["PR_NUMBER"]), load_policy())
+    if argv[:1] == ["--recheck"]:
+        run = os.environ.get("GITHUB_RUN_ID")
+        target_url = "%s/%s/actions/runs/%s" % (
+            os.environ.get("GITHUB_SERVER_URL", "https://github.com"), os.environ["GITHUB_REPOSITORY"], run) if run else ""
+        return recheck(gh, load_policy(), target_url)
+    pr = int(os.environ["PR_NUMBER"])
+    policy = load_policy()
+    owners = policy.get("approvers") or []
+    try:
+        code, problems, summary = check_pr(gh, pr, policy)
+    except Exception as e:
+        gh.hold(pr, "unsafe-change: could not evaluate (%r)" % e, owners)
+        raise
     print(summary)
     for p in problems:
         print("  - " + p)
+    if code:
+        gh.hold(pr, "\n".join([summary] + ["- " + p for p in problems]), owners)
     return code
 
 
