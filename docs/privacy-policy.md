@@ -11,8 +11,9 @@ share or send any personal or device data.
 - It requests no permissions: the merged release manifest has no `<uses-permission>` entries.
 - It has no network access (no `INTERNET` permission), no analytics, no advertising and no crash reporting.
 - The time and date it shows come from the watch and never leave it.
-- The weather it draws (sky, clouds, rain, snow) comes from the watch's own weather data, which Wear OS provides
-  to every watch face. The face only reads it to choose which picture to show; it does not store or send it.
+- The weather it draws (sky, clouds, rain, snow) and the current temperature it shows under the date come from
+  the watch's own weather data, which Wear OS provides to every watch face. The face only reads it to choose which
+  picture to show and to display the temperature; it does not store or send it.
 - Tapping the face plays an animation on the watch. Taps are not recorded.
 
 If you install it from Google Play, Google handles the download under its own privacy policy; the developer

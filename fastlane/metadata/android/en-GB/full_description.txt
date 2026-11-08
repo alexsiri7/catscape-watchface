@@ -9,9 +9,9 @@ She breathes, blinks and flicks her tail. Tap the face for a random Lyra moment,
 • Stretch: a big play-bow stretch.
 • Loaf: she settles into a loaf and slow-blinks at you.
 
-Her sky follows the day: dawn, day, dusk and a moonlit night. With weather from your phone, it also shows clear skies, clouds, fog, rain, thunderstorms, snow and sleet. Lyra sleeps at night and hunkers down in a loaf when it rains. With no weather data, you get the plain time-of-day scene.
+Her sky follows the day: dawn, day, dusk and a moonlit night. With weather from your phone, it also shows clear skies, clouds, fog, rain, thunderstorms, snow and sleet, and the current temperature under the date. Lyra sleeps at night and hunkers down in a loaf when it rains. With no weather data, you get the plain time-of-day scene and no temperature.
 
-Always-on (ambient) mode is mostly black: a grey time and date, and Lyra curled up asleep as a dim outline.
+Always-on (ambient) mode is mostly black: a grey time, date and temperature, and Lyra curled up asleep as a dim outline.
 
 All the art is drawn by the game's own code, at one watch-face pixel per screen pixel, so it stays crisp.
 
@@ -22,4 +22,4 @@ Good to know:
 • The date uses the game's pixel font, which has A–Z and 0–9 only, so day and month names with accents may show gaps.
 • No settings or complications.
 
-Privacy: the watch face contains no code, asks for no permissions, has no network access and collects no data. The weather comes from your watch's own weather service and is only drawn on the face.
+Privacy: the watch face contains no code, asks for no permissions, has no network access and collects no data. The weather and temperature come from your watch's own weather service and are only shown on the face.
