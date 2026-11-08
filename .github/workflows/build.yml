@@ -22,6 +22,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
+          cache: gradle
 
       - name: Install Android SDK platform 37
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
@@ -30,13 +31,16 @@ jobs:
         run: python3 tools/render/make_scenes.py --check
 
       - name: Build debug APK
-        run: ./gradlew --no-daemon assembleDebug
+        run: |
+          source .github/scripts/retry.sh
+          retry ./gradlew --no-daemon assembleDebug
 
       - name: Build WFF validator and memory footprint tools (google/watchface HEAD)
         run: |
+          source .github/scripts/retry.sh
           git clone --depth 1 https://github.com/google/watchface.git "$RUNNER_TEMP/watchface"
-          (cd "$RUNNER_TEMP/watchface/third_party/wff" && ./gradlew --no-daemon -q :specification:validator:executable-jar)
-          (cd "$RUNNER_TEMP/watchface/play-validations" && ./gradlew --no-daemon -q :memory-footprint:executable-jar)
+          (cd "$RUNNER_TEMP/watchface/third_party/wff" && retry ./gradlew --no-daemon -q :specification:validator:executable-jar)
+          (cd "$RUNNER_TEMP/watchface/play-validations" && retry ./gradlew --no-daemon -q :memory-footprint:executable-jar)
 
       - name: Validate watch face XML (WFF v5)
         run: |
