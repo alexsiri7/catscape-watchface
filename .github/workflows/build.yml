@@ -35,6 +35,11 @@ jobs:
           source .github/scripts/retry.sh
           retry ./gradlew --no-daemon assembleDebug
 
+      - name: Check the APK's merged manifest has no code and no permissions
+        run: |
+          source .github/scripts/check-manifest-privacy.sh
+          check_manifest_privacy APK watchface/build/outputs/apk/debug/watchface-debug.apk
+
       - name: Build WFF validator and memory footprint tools (google/watchface HEAD)
         run: |
           source .github/scripts/retry.sh

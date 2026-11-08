@@ -172,6 +172,16 @@ jobs:
           fi
           echo "Signed with the upload key, SHA-256 $bundle"
 
+      - name: Check the bundle's merged manifest has no code and no permissions
+        # aapt2 reads the bundle's (protobuf) manifest but only opens APK-shaped zips, so it is repacked at a zip's root.
+        run: |
+          source .github/scripts/check-manifest-privacy.sh
+          dir="$RUNNER_TEMP/bundle-manifest"
+          mkdir -p "$dir"
+          unzip -p "$AAB" base/manifest/AndroidManifest.xml > "$dir/AndroidManifest.xml"
+          zip -qj "$dir/manifest.zip" "$dir/AndroidManifest.xml"
+          check_manifest_privacy bundle "$dir/manifest.zip"
+
       - name: Validate the bundle's watch face XML (WFF v5)
         # The validator takes XML only, so the watchface.xml is extracted from the AAB (res/raw is stored as is).
         run: |

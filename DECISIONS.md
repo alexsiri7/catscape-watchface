@@ -256,5 +256,6 @@ and memory check, and art rendered from source. The differences are below.
   nearest-neighbour to 852 px; the icon (×16) and feature graphic (×4) are the game's sky, rooftops, Lyra and bird
   drawn by its own code, with the face's Press Start 2P glyphs. Play wants 24-bit PNGs, so `make_store.py`
   flattens the canvas RGBA output to RGB.
-- **Privacy:** no code, no permissions, no network (checked in the merged release manifest), so the policy says
-  nothing is collected. It's hosted on the public Catscape site because this repo is private.
+- **Privacy:** no code, no permissions, no network (CI fails if the built APK's or bundle's merged manifest has a
+  permission or lacks `hasCode="false"`), so the policy says nothing is collected. It's hosted on the public
+  Catscape site because this repo is private.
