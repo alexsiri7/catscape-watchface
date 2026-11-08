@@ -43,6 +43,13 @@ the check) and publishes the verdict as a commit status in the same
 entry of that name to pass. Label changes made with a workflow's
 GITHUB_TOKEN start no workflow, so they trigger no recheck.
 
+pr-maintenance reads that check only for a PR that links an issue whose
+labels alone say screened-only: not for one whose `archon:approved` an
+account outside `approvers` added, nor for a factory PR that links none.
+So any verdict but a pass, in either mode, also labels the PR
+needs-owner-review, which pr-maintenance skips before reading checks. Only
+the owner removes it; a later pass does not.
+
 Usage (CI): GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo PR_NUMBER=n check.py
 Recheck:    GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo check.py --recheck
             (judges every open PR and posts its commit status)
@@ -59,6 +66,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -77,6 +85,9 @@ REQUIREMENTS_RE = re.compile(r"requirements[^/]*\.txt$")
 # Must equal pr-maintenance's UNSAFE_CHANGE_CHECK, which reads both check runs
 # and commit statuses of this name.
 STATUS_CONTEXT = "unsafe-change"
+# Must equal pr-maintenance's TRUST_HELD_LABEL.
+HELD_LABEL = "needs-owner-review"
+API_ATTEMPTS = 3
 
 
 def load_policy(path: str = POLICY_PATH) -> dict:
@@ -428,8 +439,15 @@ class GitHub:
             "Accept": "application/vnd.github.raw" if raw else "application/vnd.github+json",
             "User-Agent": "unsafe-change-check",
         })
-        with urllib.request.urlopen(req, timeout=30) as r:
-            return r.read().decode() if raw else json.load(r)
+        for attempt in range(1, API_ATTEMPTS + 1):
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    return r.read().decode() if raw else json.load(r)
+            except (urllib.error.URLError, TimeoutError) as e:
+                status = getattr(e, "code", None)
+                if attempt == API_ATTEMPTS or (status is not None and status < 500 and status != 429):
+                    raise
+                time.sleep(2 ** attempt)
 
     def content(self, path: str, ref: str) -> str | None:
         try:
@@ -463,6 +481,9 @@ class GitHub:
         if target_url:
             body["target_url"] = target_url
         self.api("/statuses/%s" % sha, json.dumps(body).encode())
+
+    def hold(self, pr: int) -> None:
+        self.api("/issues/%d/labels" % pr, json.dumps({"labels": [HELD_LABEL]}).encode())
 
     def vetted(self, issues: list[dict], policy: dict) -> list[dict]:
         """issues, minus an approved_label that no account in `approvers` added."""
@@ -515,10 +536,11 @@ def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[in
 
 
 def recheck(gh: GitHub, policy: dict, target_url: str = "") -> int:
-    """Judge every open PR and post its verdict as a commit status.
+    """Judge every open PR, post its verdict as a commit status and hold it
+    unless it passed.
 
-    1 if a PR could not be judged (it gets an `error` status) or a status
-    could not be posted; a held PR is a verdict, not a failure.
+    1 if a PR could not be judged (it gets an `error` status) or its verdict
+    could not be published; a held PR is a verdict, not a failure.
     """
     failed = 0
     for pr in gh.open_prs():
@@ -532,12 +554,21 @@ def recheck(gh: GitHub, policy: dict, target_url: str = "") -> int:
         print("#%d %s %s" % (n, state, summary))
         for p in problems:
             print("    - " + p)
-        try:
-            gh.post_status(pr["head"]["sha"], state, " ".join([summary] + problems[:1]), target_url)
-        except Exception as e:  # noqa: BLE001
-            failed = 1
-            print("    could not post the status (%s)" % e)
+        failed |= _publish("status", lambda: gh.post_status(
+            pr["head"]["sha"], state, " ".join([summary] + problems[:1]), target_url))
+        if state != "success":
+            failed |= _publish("hold label", lambda: gh.hold(n))
     return failed
+
+
+def _publish(what: str, post) -> int:
+    """0 once post() succeeded; 1, logged, if it raised."""
+    try:
+        post()
+        return 0
+    except Exception as e:  # noqa: BLE001
+        print("    could not post the %s (%s)" % (what, e))
+        return 1
 
 
 def main(argv: list[str]) -> int:
@@ -567,10 +598,17 @@ def main(argv: list[str]) -> int:
         target_url = "%s/%s/actions/runs/%s" % (
             os.environ.get("GITHUB_SERVER_URL", "https://github.com"), os.environ["GITHUB_REPOSITORY"], run) if run else ""
         return recheck(gh, load_policy(), target_url)
-    code, problems, summary = check_pr(gh, int(os.environ["PR_NUMBER"]), load_policy())
+    pr = int(os.environ["PR_NUMBER"])
+    try:
+        code, problems, summary = check_pr(gh, pr, load_policy())
+    except Exception:
+        gh.hold(pr)
+        raise
     print(summary)
     for p in problems:
         print("  - " + p)
+    if code:
+        gh.hold(pr)
     return code
 
 

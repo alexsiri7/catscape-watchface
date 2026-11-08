@@ -4,6 +4,8 @@ import contextlib
 import io
 import os
 import unittest
+import urllib.error
+from unittest import mock
 
 import check
 
@@ -288,6 +290,9 @@ class FakeGitHub:
     def vetted(self, issues, policy):
         return issues
 
+    def hold(self, pr):
+        self.held = getattr(self, "held", []) + [pr]
+
 
 SCREENED_4 = {"number": 4, "labels": ["archon:auto-approved"]}
 APPROVED_7 = {"number": 7, "labels": ["archon:auto-approved", "archon:approved"]}
@@ -394,6 +399,16 @@ class Approvers(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("closes #7", summary)
 
+    def test_an_unauthorized_approval_still_holds_an_unlinked_factory_pr(self):
+        class Vetting(FakeGitHub):
+            vetted = check.GitHub.vetted
+            pages = staticmethod(lambda path: OWNER_THEN_FACTORY)
+        gh = Vetting("archon/task-x", [WORKFLOW], open_screened=[
+            {"number": 8, "labels": ["archon:auto-approved", "archon:approved"]}])
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("#8", summary)
+
 
 class Recheck(unittest.TestCase):
     def test_every_open_pr_gets_a_status_for_its_current_verdict(self):
@@ -425,6 +440,27 @@ class Recheck(unittest.TestCase):
         self.assertIn(".github/workflows/build.yml", gh.posted[0][2])
         self.assertIn("OSError", gh.posted[2][2])
         self.assertEqual({u for *_, u in gh.posted}, {"https://x/run"})
+        self.assertEqual(gh.held, [1, 3])
+
+    def test_a_publish_failure_does_not_stop_the_rest_of_the_sweep(self):
+        class Sweep(FakeGitHub):
+            def __init__(self):
+                super().__init__("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+                self.posted = []
+
+            def open_prs(self):
+                return [{"number": 1, "head": {"sha": "sha1"}}, {"number": 2, "head": {"sha": "sha2"}}]
+
+            def post_status(self, sha, state, description, target_url=""):
+                if sha == "sha1":
+                    raise OSError("rate limited")
+                self.posted.append((sha, state))
+
+        gh = Sweep()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.recheck(gh, POLICY), 1)
+        self.assertEqual(gh.posted, [("sha2", "failure")])
+        self.assertEqual(gh.held, [1, 2])
 
     def test_post_status_uses_the_unsafe_change_context_and_github_limits(self):
         gh = check.GitHub("o/r", "t")
@@ -434,6 +470,66 @@ class Recheck(unittest.TestCase):
         gh.post_status("abc", "success", "ok", "https://x/run")
         self.assertEqual(sent[0], ("/statuses/abc", {"state": "failure", "context": "unsafe-change", "description": "x" * 140}))
         self.assertEqual(sent[1][1]["target_url"], "https://x/run")
+
+
+class Main(unittest.TestCase):
+    def run_main(self, gh):
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "PR_NUMBER": "1"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(check, "GitHub", lambda repo, token: gh), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return check.main([])
+
+    def test_a_pr_that_does_not_pass_is_held(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+        self.assertEqual(self.run_main(gh), 1)
+        self.assertEqual(gh.held, [1])
+
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+        gh.pr_files = mock.Mock(side_effect=OSError("api down"))
+        with self.assertRaises(OSError):
+            self.run_main(gh)
+        self.assertEqual(gh.held, [1])
+
+        gh = FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4])
+        self.assertEqual(self.run_main(gh), 0)
+        self.assertFalse(hasattr(gh, "held"))
+
+
+class Api(unittest.TestCase):
+    def call(self, *outcomes):
+        def urlopen(req, timeout):
+            out = outcomes[len(calls)]
+            calls.append(req.full_url)
+            if isinstance(out, Exception):
+                raise out
+            return contextlib.nullcontext(io.BytesIO(out))
+        calls = []
+        with mock.patch.object(check.urllib.request, "urlopen", urlopen), mock.patch.object(check.time, "sleep"):
+            try:
+                return check.GitHub("o/r", "t").api("/x"), len(calls)
+            except Exception as e:  # noqa: BLE001
+                return e, len(calls)
+
+    @staticmethod
+    def http(code):
+        return urllib.error.HTTPError("u", code, "m", {}, None)
+
+    def test_transient_failures_are_retried(self):
+        self.assertEqual(self.call(self.http(502), TimeoutError(), b'{"a": 1}'), ({"a": 1}, 3))
+        self.assertEqual(self.call(self.http(429), b"[]"), ([], 2))
+
+    def test_client_errors_and_a_third_failure_are_raised(self):
+        err, calls = self.call(self.http(404))
+        self.assertEqual((err.code, calls), (404, 1))
+        err, calls = self.call(self.http(500), self.http(503), urllib.error.URLError("down"))
+        self.assertEqual((type(err), calls), (urllib.error.URLError, 3))
+
+    def test_hold_labels_the_pr_needs_owner_review(self):
+        gh = check.GitHub("o/r", "t")
+        sent = []
+        gh.api = lambda url, data=None: sent.append((url, check.json.loads(data)))
+        gh.hold(5)
+        self.assertEqual(sent, [("/issues/5/labels", {"labels": ["needs-owner-review"]})])
 
 
 if __name__ == "__main__":

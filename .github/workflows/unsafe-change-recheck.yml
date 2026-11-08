@@ -3,8 +3,9 @@
 # the checker/policy on main. When either changes, re-judge every open PR with
 # main's checker and publish the verdict as a commit status in the same
 # `unsafe-change` context on the PR's head; the factory's pr-maintenance merges
-# only when every `unsafe-change` entry passes. Runs main's code only (issues
-# and push events); never checks out or runs PR code.
+# only when every `unsafe-change` entry passes. A PR that does not pass is also
+# labelled needs-owner-review (see check.py). Runs main's code only (issues and
+# push events); never checks out or runs PR code.
 name: unsafe-change-recheck
 
 on:
@@ -20,7 +21,7 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
+  pull-requests: write
   issues: read
   statuses: write
 

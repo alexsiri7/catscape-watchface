@@ -9,7 +9,9 @@
 # pull_request_target on purpose: the checker and the policy come from the
 # base branch, so a PR cannot edit the check that judges it. The PR's code is
 # never checked out or run; the checker reads the file list, patches and
-# manifest contents from the API as data. Read-only token.
+# manifest contents from the API as data. The token's only write is
+# pull-requests, used to label a PR that does not pass needs-owner-review
+# (see check.py).
 name: unsafe-change
 
 on:
@@ -18,7 +20,7 @@ on:
 
 permissions:
   contents: read
-  pull-requests: read
+  pull-requests: write
   issues: read
 
 concurrency:
