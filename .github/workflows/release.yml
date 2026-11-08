@@ -182,18 +182,12 @@ jobs:
           echo "Signed with the upload key, SHA-256 $bundle"
 
       - name: Check the bundle's merged manifest has no code and no permissions
-        # The privacy policy and Play's data-safety form rely on this; a dependency or AGP change could merge in a
-        # permission or drop hasCode="false" without touching AndroidManifest.xml (SEC-14).
         run: |
+          source .github/scripts/check-manifest-privacy.sh
           manifest() { java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle "$AAB" "$@"; }
           has_code=$(manifest --xpath /manifest/application/@android:hasCode)
-          if [ "$has_code" != false ]; then
-            echo "::error::The bundle's manifest has hasCode=\"$has_code\", expected \"false\"."; exit 1
-          fi
           perms=$(manifest --xpath "/manifest/*[starts-with(name(), 'uses-permission') or name() = 'permission']/@android:name" | paste -sd' ')
-          if [ -n "$perms" ]; then
-            echo "::error::The bundle's manifest declares permissions: $perms"; exit 1
-          fi
+          check_manifest_privacy bundle "$has_code" "$perms"
 
       - name: Validate the bundle's watch face XML (WFF v5)
         # The validator takes XML only, so the watchface.xml is extracted from the AAB (res/raw is stored as is).

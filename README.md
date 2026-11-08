@@ -46,7 +46,8 @@ Pixel Watch 5.
 ```
 
 You need JDK 21 and an Android SDK with `platforms;android-37.0`. CI (`.github/workflows/build.yml`) builds the APK,
-runs the WFF validator (v5) and the memory-footprint evaluator, and uploads the debug APK as an artifact.
+checks its merged manifest has `hasCode="false"` and no `uses-permission`/`permission` entries (SEC-14), runs the WFF
+validator (v5) and the memory-footprint evaluator, and uploads the debug APK as an artifact.
 
 `./gradlew bundleRelease` works locally too, but without the signing env vars below the bundle is **unsigned**.
 The release build is never signed with the debug key.
@@ -115,11 +116,13 @@ Release workflow itself) runs **Actions → Release** (`.github/workflows/releas
    (always above the manual versionCode 1);
 2. checks the signature: `jarsigner -verify`, exactly one signature block (`META-INF/UPLOAD.SF`/`.RSA`, as Play
    rejects bundles signed by more than one certificate chain), and the certificate's SHA-256 equals the keystore's;
-3. extracts `base/res/raw/watchface.xml` from the AAB, checks it is identical to the source and runs the WFF v5
+3. checks the bundle's merged manifest has `hasCode="false"` and no `uses-permission`/`permission` entries (SEC-14),
+   with a bundletool pinned by `BUNDLETOOL_VERSION`/`BUNDLETOOL_SHA256`;
+4. extracts `base/res/raw/watchface.xml` from the AAB, checks it is identical to the source and runs the WFF v5
    validator on it (the validator only takes XML), then runs the memory-footprint evaluator on the AAB itself
    (it reads bundles directly; it is the check Play runs);
-4. uploads the signed AAB as the `catscape-watchface-release-aab-<run>` artifact;
-5. uploads it to Play on the `wear:internal` track and rolls it out to internal testers (`completed`; other
+5. uploads the signed AAB as the `catscape-watchface-release-aab-<run>` artifact;
+6. uploads it to Play on the `wear:internal` track and rolls it out to internal testers (`completed`; other
    tracks get a **draft**, and the repository variable `PLAY_RELEASE_STATUS` overrides both) (Wear OS form-factor tracks: the app has the Wear OS form factor). A preflight (`tools/play/preflight.py`) first checks the API accepts edits for the app and
    that the track exists, and says plainly when the app is missing or the service account has no access.
 
