@@ -275,7 +275,7 @@ def to_python(expr):
     if "!" in e:
         raise SystemExit(f"unsupported operator in {expr}")
     try:
-        tree = ast.parse(e, mode="eval")
+        tree = ast.parse(e.strip(), mode="eval")
     except SyntaxError as exc:
         raise SystemExit(f"invalid expression {expr!r}: {exc.msg}")
     for node in ast.walk(tree):
