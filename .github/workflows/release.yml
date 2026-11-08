@@ -50,6 +50,9 @@ env:
   # google/watchface commit the WFF validator and memory-footprint tools are built from. Bump deliberately:
   #   git ls-remote https://github.com/google/watchface.git HEAD
   WATCHFACE_TOOLS_SHA: d1cdafa953c95d5554fc54df4bc3948befbefc4d
+  # bundletool release (github.com/google/bundletool) that reads the bundle's manifest, and its jar's SHA-256.
+  BUNDLETOOL_VERSION: 1.18.3
+  BUNDLETOOL_SHA256: a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29
   PLAY_UPLOAD: ${{ (github.event_name == 'workflow_dispatch' && inputs.play_upload) || (github.event_name == 'push' && (github.ref_type == 'branch' || vars.PLAY_UPLOAD_ON_TAG != 'false')) }}
   PLAY_TRACK: ${{ inputs.track || (github.ref_type == 'tag' && vars.PLAY_TRACK) || 'wear:internal' }}
 
@@ -103,6 +106,12 @@ jobs:
           git -C "$RUNNER_TEMP/watchface" -c advice.detachedHead=false checkout -q FETCH_HEAD
           (cd "$RUNNER_TEMP/watchface/third_party/wff" && ./gradlew --no-daemon -q :specification:validator:executable-jar)
           (cd "$RUNNER_TEMP/watchface/play-validations" && ./gradlew --no-daemon -q :memory-footprint:executable-jar)
+
+      - name: Download bundletool (pinned)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/bundletool.jar" \
+            "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
+          echo "$BUNDLETOOL_SHA256  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
 
       - name: Require the Doppler token
         env:
@@ -171,6 +180,20 @@ jobs:
             echo "::error::The bundle's signing certificate ($bundle) is not the upload key ($key)."; exit 1
           fi
           echo "Signed with the upload key, SHA-256 $bundle"
+
+      - name: Check the bundle's merged manifest has no code and no permissions
+        # The privacy policy and Play's data-safety form rely on this; a dependency or AGP change could merge in a
+        # permission or drop hasCode="false" without touching AndroidManifest.xml (SEC-14).
+        run: |
+          manifest() { java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest --bundle "$AAB" "$@"; }
+          has_code=$(manifest --xpath /manifest/application/@android:hasCode)
+          if [ "$has_code" != false ]; then
+            echo "::error::The bundle's manifest has hasCode=\"$has_code\", expected \"false\"."; exit 1
+          fi
+          perms=$(manifest --xpath "/manifest/*[starts-with(name(), 'uses-permission') or name() = 'permission']/@android:name" | paste -sd' ')
+          if [ -n "$perms" ]; then
+            echo "::error::The bundle's manifest declares permissions: $perms"; exit 1
+          fi
 
       - name: Validate the bundle's watch face XML (WFF v5)
         # The validator takes XML only, so the watchface.xml is extracted from the AAB (res/raw is stored as is).

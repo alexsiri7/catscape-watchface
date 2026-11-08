@@ -35,6 +35,20 @@ jobs:
           source .github/scripts/retry.sh
           retry ./gradlew --no-daemon assembleDebug
 
+      - name: Check the APK's merged manifest has no code and no permissions
+        # The privacy policy and Play's data-safety form rely on this; a dependency or AGP change could merge in a
+        # permission or drop hasCode="false" without touching AndroidManifest.xml (SEC-14).
+        run: |
+          aapt2="$ANDROID_HOME/build-tools/37.0.0/aapt2"
+          apk=watchface/build/outputs/apk/debug/watchface-debug.apk
+          if ! "$aapt2" dump xmltree --file AndroidManifest.xml "$apk" | grep ':hasCode(0x0101000c)=false$' > /dev/null; then
+            echo "::error::The APK's manifest does not set hasCode=\"false\"."; exit 1
+          fi
+          perms=$("$aapt2" dump permissions "$apk" | { grep -v '^package:' || true; } | paste -sd' ')
+          if [ -n "$perms" ]; then
+            echo "::error::The APK's manifest declares permissions: $perms"; exit 1
+          fi
+
       - name: Build WFF validator and memory footprint tools (google/watchface HEAD)
         run: |
           source .github/scripts/retry.sh
