@@ -6,3 +6,10 @@ local.properties
 node_modules/
 tools/render/out/
 __pycache__/
+*.aab
+*.p12
+*.jks
+*.keystore
+*.pem
+.env*
+*service-account*.json
