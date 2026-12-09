@@ -65,7 +65,8 @@ python3 make_scenes.py # regenerates and checks the scene <Condition> blocks in 
 ```
 
 Which layers each time-of-day × weather scene shows, Lyra's moment sets and the layer boxes are in
-`tools/render/scenes.json`, read by both `render.mjs` and `make_scenes.py`: change a scene there and re-run both.
+`tools/render/scenes.json`, read by `render.mjs` and `make_scenes.py`: change a scene there and re-run `node render.mjs`,
+`python3 make_webp.py` and `python3 make_scenes.py`.
 
 The time-of-day skies, clouds, sun, rain, snow, lightning, fog and Lyra's umbrella are new art in `tools/render/weather_art.mjs`
 (the game has only a night sky), drawn the game's way: flat fills at 1× in its `lo` canvas, scaled ×6.
