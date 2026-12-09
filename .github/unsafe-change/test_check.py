@@ -247,6 +247,27 @@ class Fails(unittest.TestCase):
         self.assertFlags([f("backend/alembic/versions/abc.py", patch=added("op.execute('GRANT ALL ON x TO y')"))], needle="migration")
 
 
+class CodePatterns(unittest.TestCase):
+    def test_the_first_matching_pattern_names_its_first_matching_line(self):
+        self.assertEqual(
+            check._code_pattern_problem("x.py", ["ok = 1", "  import socket  ", "import subprocess"],
+                                        [r"\bsubprocess\b", r"\bsocket\b"]),
+            "x.py: adds process/env/socket code (\\bsubprocess\\b): import subprocess")
+
+    def test_the_line_is_stripped_and_cut_to_80_characters(self):
+        problem = check._code_pattern_problem("x.py", ["  eval(" + "a" * 100 + ")"], [r"\beval\("])
+        self.assertEqual(problem, "x.py: adds process/env/socket code (\\beval\\(): eval(" + "a" * 75)
+
+    def test_no_match_or_no_patterns_is_no_problem(self):
+        self.assertIsNone(check._code_pattern_problem("x.py", ["ok = 1"], [r"\bsocket\b"]))
+        self.assertIsNone(check._code_pattern_problem("x.py", ["import socket"], []))
+
+    def test_extension_is_the_lowercased_suffix_of_the_file_name(self):
+        self.assertEqual(check._extension("tools/render/Render.MJS"), "mjs")
+        self.assertEqual(check._extension("a.b/Makefile"), "")
+        self.assertEqual(check._extension("x.tar.gz"), "gz")
+
+
 class Screened(unittest.TestCase):
     def test_only_screened_without_owner_approval_counts(self):
         self.assertEqual(check.screened([

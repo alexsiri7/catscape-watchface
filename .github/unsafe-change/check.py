@@ -73,6 +73,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import NamedTuple
 
 import yaml
 
@@ -349,6 +350,63 @@ def _added_lines(f: dict, path: str, status: str, get) -> tuple[list[str], str |
     return (text or "").splitlines(), None
 
 
+def _extension(path: str) -> str:
+    name = path.rsplit("/", 1)[-1]
+    return name.rsplit(".", 1)[-1].lower() if "." in name else ""
+
+
+def _code_pattern_problem(path: str, added: list[str], patterns: list[str]) -> str | None:
+    for pat in patterns:
+        line = next((l for l in added if re.search(pat, l)), None)
+        if line is not None:
+            return "%s: adds process/env/socket code (%s): %.80s" % (path, pat, line.strip())
+    return None
+
+
+class Rules(NamedTuple):
+    """The denylist parts of the policy, parsed once per evaluation."""
+    deny: list[str]
+    words: list[str]
+    exempt: list[str]
+    code_patterns: dict[str, list[str]]
+    migrations: dict
+
+
+def _rules(policy: dict) -> Rules:
+    return Rules(
+        deny=list(policy.get("deny_paths", [])) + list(policy.get("extra_deny_paths") or []),
+        words=[w.lower() for w in policy.get("sensitive_path_words", [])],
+        exempt=policy.get("sensitive_path_exempt") or [],
+        code_patterns=policy.get("code_patterns", {}),
+        migrations=policy.get("migrations", {}),
+    )
+
+
+def _file_problems(f: dict, rules: Rules, get) -> list[str]:
+    """One file's problems, judged by the module docstring's rules in that order."""
+    path, status = f["filename"], f["status"]
+    paths = [path] + ([f["previous_filename"]] if f.get("previous_filename") else [])
+    problem = (_deny_path_problem(path, paths, rules.deny)
+               or _sensitive_word_problem(path, paths, rules.words, rules.exempt))
+    if problem:
+        return [problem]
+    if any(is_manifest(p) for p in paths):
+        return _manifest_problems(f, path, status, get)
+    if status == "removed":
+        return []
+    patterns = rules.code_patterns.get(_extension(path)) or []
+    is_mig = any(glob_match(path, g) for g in rules.migrations.get("paths", []))
+    if not patterns and not is_mig:
+        return []
+    added, problem = _added_lines(f, path, status, get)
+    if problem:
+        return [problem]
+    problems = [p for p in [_code_pattern_problem(path, added, patterns)] if p]
+    if is_mig:
+        problems += sql_problems(path, added, rules.migrations)
+    return problems
+
+
 def evaluate(files: list[dict], policy: dict, fetch=None) -> list[str]:
     """Problems with the PR's files (empty = pass).
 
@@ -358,51 +416,14 @@ def evaluate(files: list[dict], policy: dict, fetch=None) -> list[str]:
     it is called for dependency manifests, and for files a pattern must scan
     whose patch the API left out. It may raise: that fails closed.
     """
-    problems: list[str] = []
-    deny = list(policy.get("deny_paths", [])) + list(policy.get("extra_deny_paths") or [])
-    words = [w.lower() for w in policy.get("sensitive_path_words", [])]
-    exempt = policy.get("sensitive_path_exempt") or []
-    code_patterns = policy.get("code_patterns", {})
-    mig = policy.get("migrations", {})
+    rules = _rules(policy)
 
     def get(path, side):
         if fetch is None:
             raise RuntimeError("no fetcher")
         return fetch(path, side)
 
-    for f in files:
-        path, status = f["filename"], f["status"]
-        paths = [path] + ([f["previous_filename"]] if f.get("previous_filename") else [])
-        problem = _deny_path_problem(path, paths, deny)
-        if problem:
-            problems.append(problem)
-            continue
-        problem = _sensitive_word_problem(path, paths, words, exempt)
-        if problem:
-            problems.append(problem)
-            continue
-        if any(is_manifest(p) for p in paths):
-            problems += _manifest_problems(f, path, status, get)
-            continue
-        if status == "removed":
-            continue
-        ext = path.rsplit(".", 1)[-1].lower() if "." in path.rsplit("/", 1)[-1] else ""
-        pats = code_patterns.get(ext) or []
-        is_mig = any(glob_match(path, g) for g in mig.get("paths", []))
-        if not pats and not is_mig:
-            continue
-        added, problem = _added_lines(f, path, status, get)
-        if problem:
-            problems.append(problem)
-            continue
-        for pat in pats:
-            line = next((l for l in added if re.search(pat, l)), None)
-            if line is not None:
-                problems.append("%s: adds process/env/socket code (%s): %.80s" % (path, pat, line.strip()))
-                break
-        if is_mig:
-            problems += sql_problems(path, added, mig)
-    return problems
+    return [p for f in files for p in _file_problems(f, rules, get)]
 
 
 def screened(issues: list[dict], policy: dict) -> list[int]:
