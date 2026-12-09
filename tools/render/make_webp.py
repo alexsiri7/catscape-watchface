@@ -12,19 +12,17 @@ HERE = pathlib.Path(__file__).resolve().parent
 FRAMES = HERE / "out" / "frames"
 RES = HERE.parent.parent / "watchface" / "src" / "main" / "res" / "drawable-nodpi"
 
-# Idle Lyra loops forever; moments play once per trigger (the AnimationController also says so).
-LOOP_FOREVER = {"lyra_idle", "lyra_sleep", "lyra_loaf"} | {f"wx_{k}" for k in ("rain", "heavyrain", "snow", "heavysnow", "sleet", "bolt")}
 # Lossless keeps the pixel art exact and is still small for these mostly-transparent frames;
 # fall back to high-quality lossy only if a sequence would exceed the ~1 MB budget.
 BUDGET = 1_000_000
 
 def main():
     for d in sorted(p for p in FRAMES.iterdir() if p.is_dir()):
-        meta = json.loads((d / "meta.json").read_text())
+        meta = json.loads((d / "meta.json").read_text())  # loop: idles and weather; moments play once per trigger
         imgs = [Image.open(f).convert("RGBA") for f in sorted(d.glob("*.png"))]
         out = RES / f"{d.name}.webp"
         opts = dict(save_all=True, append_images=imgs[1:], duration=meta["durations"],
-                    loop=0 if d.name in LOOP_FOREVER else 1, minimize_size=True, method=6)
+                    loop=0 if meta["loop"] else 1, minimize_size=True, method=6)
         # A fully transparent frame (the lightning's dark gaps) encoded at method 6 is something the
         # memory-footprint evaluator's WebP decoder (TwelveMonkeys) can't read (EOFException), so such
         # sequences use method 4. They are tiny either way.

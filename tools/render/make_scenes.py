@@ -15,6 +15,7 @@ Usage:
 """
 import ast
 import itertools
+import json
 import pathlib
 import re
 import sys
@@ -48,16 +49,10 @@ CONDITIONS = {
     14: "partly",     # PARTLY_CLOUDY
     15: "partly",     # WINDY (scudding clouds)
 }
-WEATHERS = ["none", "clear", "partly", "cloudy", "fog", "rain", "heavyrain", "storm", "snow", "heavysnow", "sleet"]
-SKY_VISIBLE = {"none", "clear", "partly"}               # sun / moon / stars show
-DECK = {"cloudy", "rain", "heavyrain", "snow", "heavysnow", "sleet"}  # overcast cloud deck
-WET = {"rain", "heavyrain", "storm", "sleet"}           # under the umbrella: loaf by day, asleep at night
-PRECIP = {"rain": ["wx_rain"], "heavyrain": ["wx_heavyrain"], "storm": ["wx_heavyrain", "wx_bolt"],
-          "snow": ["wx_snow"], "heavysnow": ["wx_heavysnow"], "sleet": ["wx_sleet"]}
-MOMENTS_DRY = ["trot", "bird", "mew", "thought", "stretch", "loaf"]
-MOMENTS_WET = ["mew", "thought", "stretch"]                 # stays put: no trot, no bird in the rain
-MOMENTS_NIGHT = ["trot", "mew", "thought", "stretch"]       # wakes up and back to sleep; birds roost
-MOMENTS_NIGHT_WET = ["mew", "thought", "stretch"]           # asleep under the umbrella: no trot in the rain
+# Which layers each scene shows, the moment sets and the lo-pixel boxes: shared with render.mjs.
+SCENES = json.loads((pathlib.Path(__file__).resolve().parent / "scenes.json").read_text())
+WEATHERS = SCENES["weathers"]
+WET = set(SCENES["wet"])
 
 
 def avail(v):
@@ -84,24 +79,22 @@ def moment_set(phase, weather):
 
 
 def moments_of(mset):
-    names = (MOMENTS_NIGHT_WET if mset == "night_wet" else MOMENTS_NIGHT if mset == "night"
-             else MOMENTS_WET if mset.endswith("_wet") else MOMENTS_DRY)
-    return [f"m_{mset}_{n}" for n in names]
+    return [f"m_{mset}_{n}" for n in SCENES["moment_sets"][mset]["moments"]]
 
 
 def expected(v):
     """Resources each scene Condition should draw for inputs v."""
     p, w = phase_of(v), weather_of(v)
-    clouds = [f"cloud_partly_{p}"] if w == "partly" else [f"cloud_deck_{p}"] if w in DECK else \
-        [f"cloud_storm_{p}"] if w == "storm" else []
+    mset = moment_set(p, w)
+    cloud = SCENES["clouds"].get(w)
     return {
         "background": [f"bg_{p}"],
-        "sky": [f"sky_{p}"] if w in SKY_VISIBLE else [],
-        "clouds": clouds,
-        "umbrella": ["umbrella"] if w in WET else [],
-        "idle": ["lyra_sleep" if p == "night" else "lyra_loaf" if w in WET else "lyra_idle"],
-        "moments": moments_of(moment_set(p, w)),
-        "weather": PRECIP.get(w, []) + ([f"fog_{p}"] if w == "fog" else []),
+        "sky": [f"sky_{p}"] if w in SCENES["sky_visible"] else [],
+        "clouds": [f"cloud_{cloud}_{p}"] if cloud else [],
+        "umbrella": ["umbrella"] if SCENES["moment_sets"][mset]["umbrella"] else [],
+        "idle": [f"lyra_{SCENES['moment_sets'][mset]['rest'] or 'idle'}"],  # she idles in the pose moments rest in
+        "moments": moments_of(mset),
+        "weather": SCENES["precip"].get(w, []) + ([f"fog_{p}"] if w in SCENES["fog"] else []),
     }
 
 
@@ -143,10 +136,12 @@ def any_of(es):
 
 # ---------------------------------------------------------------- XML generation
 FULL = 'x="0" y="0" width="426" height="426"'
-IDLE_BOX = 'x="138" y="282" width="156" height="108"'
-PRECIP_BOX = 'x="0" y="0" width="426" height="384"'
-BOLT_BOX = 'x="330" y="228" width="60" height="108"'
-UMBRELLA_BOX = 'x="150" y="264" width="138" height="120"'  # weather_art.mjs UMBRELLA: lo (25, 44), 23x20, x6
+
+
+def wff_box(name):
+    """scenes.json lo-pixel box, scaled like render.mjs's frames: one WFF unit per screen pixel."""
+    x, y, w, h = (n * SCENES["K"] for n in SCENES["boxes"][name])
+    return f'x="{x}" y="{y}" width="{w}" height="{h}"'
 
 
 def image(name, res, box=FULL):
@@ -203,11 +198,11 @@ def parts(layer, res, tag):
     out = []
     for r in res:
         if r.startswith("lyra_"):
-            out.append(anim(f"{r}_{tag}", r, IDLE_BOX))
+            out.append(anim(f"{r}_{tag}", r, wff_box("idle")))
         elif r == "umbrella":
-            out.append(image(f"{r}_{tag}", r, UMBRELLA_BOX))
+            out.append(image(f"{r}_{tag}", r, wff_box("umbrella")))
         elif r.startswith("wx_"):
-            out.append(anim(f"{r}_{tag}", r, BOLT_BOX if r == "wx_bolt" else PRECIP_BOX))
+            out.append(anim(f"{r}_{tag}", r, wff_box("bolt" if r == "wx_bolt" else "precip")))
         else:
             out.append(image(f"{r}_{tag}", r))
     return out
@@ -302,7 +297,7 @@ def taken(code, srcs, v, strict):
 
 
 # The umbrella (issue #8), checked from what the XML draws, independently of the reference model above
-# (so a wrong WET set or table can't make the check agree with itself).
+# (so a wrong set in scenes.json can't make the check agree with itself).
 RAIN_CODES = {4, 6, 9, 10, 12}                     # HEAVY_RAIN, RAIN, THUNDERSTORM, SLEET, LIGHT_RAIN
 SHELTERED = {"wx_rain", "wx_heavyrain", "wx_sleet"}  # rain that stops on the canopy (weather_art.mjs)
 
@@ -316,7 +311,7 @@ def umbrella_errors(v, drawn, umbrella_scenes):
     if SHELTERED & set(drawn["weather"]) and not shown:
         errs.append(f"rain clipped to the canopy drawn without the umbrella for {v}")
     # Moments repaint Lyra's spot: under the umbrella they must be the *_wet sets, whose patch repaints
-    # the umbrella too (render.mjs MOMENT_SETS umbrella: true), and those sets never show without it.
+    # the umbrella too (scenes.json moment_sets umbrella: true), and those sets never show without it.
     wet_moments = all("_wet_" in r for r in drawn["moments"])
     if drawn["moments"] and (wet_moments != shown or any("_wet_" in r for r in drawn["moments"]) != wet_moments):
         errs.append(f"moments {drawn['moments']} with umbrella {'shown' if shown else 'hidden'} for {v}")
@@ -350,7 +345,7 @@ def _check_reachability(resources: set, seen: dict, umbrella_scenes: set) -> lis
     missing = [r for r in sorted(resources) if not list(RES.glob(r + ".*"))]
     if missing:
         errors.append(f"missing drawables: {missing}")
-    want_umbrella = {(p, w) for p in PHASES for w in ("rain", "heavyrain", "storm", "sleet")}
+    want_umbrella = {(p, CONDITIONS[c]) for p in PHASES for c in RAIN_CODES}
     if umbrella_scenes != want_umbrella:
         errors.append(f"umbrella scenes {sorted(umbrella_scenes)} != every phase x rain-type weather")
     if len(seen) != len(PHASES) * len(WEATHERS):

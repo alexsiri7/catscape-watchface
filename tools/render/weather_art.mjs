@@ -103,7 +103,8 @@ export function drawSun(c, phase) {
 // scalloped dome in the game's teal (its #6cc4bc / #4aa39c / #2f6f6b), light on the upper left, dark
 // ribs and rim, the game's #20121e for the tip and its brown #5a3a2a for the shaft, which goes down
 // behind Lyra into the roof. The canopy spans lo x 25..47 over her idle spot; its rim points stop at
-// lo y 53, above standing Lyra's ears (y 55), so every moment fits under it.
+// lo y 53, above standing Lyra's ears (y 55), so every moment fits under it. Its position and size
+// are scenes.json boxes.umbrella too (the watch face places the layer there); render.mjs checks they agree.
 export const UMBRELLA = {
   x: 25, y: 44,
   pal: { l: '#6cc4bc', b: '#4aa39c', d: '#2f6f6b', k: '#20121e', s: '#5a3a2a' },
@@ -188,8 +189,7 @@ export function drawPrecip(c, kind, f) {
 }
 
 // ---- Lightning: a zig-zag bolt out of the storm deck on the right, below the clock and date and
-// clear of Lyra's spot (lo x 56..63, y 40..55).
-export const BOLT_BOX = [55, 38, 10, 18];
+// clear of Lyra's spot (lo x 56..63, y 40..55), inside scenes.json boxes.bolt (lo x 55..64, y 38..55).
 export function drawBolt(c) {
   const seg = [[61, 40, 2, 4], [59, 44, 3, 2], [58, 46, 2, 3], [56, 49, 4, 2], [57, 51, 2, 2], [56, 53, 2, 2]];
   c.fillStyle = '#fff6b0'; for (const [x, y, w, h] of seg) c.fillRect(x, y, w, h);
