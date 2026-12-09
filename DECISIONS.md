@@ -171,6 +171,11 @@ and memory check, and art rendered from source. The differences are below.
     (no trot in the rain, as by day).
   A moment that starts from a rest pose holds that pose for 12 ticks at each end, so its first and last frames
   match the idle's first frame, as the standing moments do.
+- **Moment timelines** (what Lyra and the bird do at each tick, as draw commands) are plain functions in
+  `tools/render/moments.mjs`, outside the browser; `render.mjs` only draws the commands with the game's functions.
+  `node --test` in `tools/render` checks them: every moment set's first and last frames are its idle's first frame
+  at her idle spot, the trot comes back to it without a jump on screen, and the bird keeps out of her idle box
+  until she pounces.
 - **New art** is in `tools/render/weather_art.mjs`: flat fills at 1× in the game's `lo` canvas, scaled ×6 with
   smoothing off, like the game's own sky. Clouds are flat-shaded blobs (light top edge, dark underside). Fog is a
   few flat translucent wisps (one colour each, stepped pixel ends), not a gradient. Rain is 1×3–4 game-pixel
