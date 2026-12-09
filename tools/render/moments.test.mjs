@@ -1,4 +1,4 @@
-// Timeline checks for moments.mjs: node --test tools/render
+// Timeline checks for moments.mjs: npm test (node --test) in tools/render
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';

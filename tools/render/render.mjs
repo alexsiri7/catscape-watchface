@@ -310,6 +310,7 @@ await page.evaluate(({ HOME, LYRA_BOX }) => {
 
     moment(t, o) {
       const cmds = MOMENTS.momentAt(o.moment, t, o, __roofTop);
+      for (const { what } of cmds) if (!intoLo[what] && !onOut[what]) throw new Error('unhandled moment command: ' + what);
       __clearLo(); homePatch(o);
       for (const cmd of cmds) intoLo[cmd.what]?.(cmd);
       __blit();
