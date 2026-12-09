@@ -23,6 +23,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { LYRA_POSES } from './lyra_poses.mjs';  // new art (not from the game), see that file
 import * as WX from './weather_art.mjs';         // new art: time-of-day skies and weather (issue #5)
+import { HOME, momentTicks } from './moments.mjs';  // Lyra's moment timelines
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '../..');
@@ -42,7 +43,6 @@ for (const d of [RES, FRAMES, SHOTS, STORE, path.join(SHOTS, 'scenes')]) fs.mkdi
 const PX = 426, K = SCENES.K, LO = 71, OFF = 0;
 const SKY = { tx: -224, ty: -19 };          // moon (game 248..270, 20..42) lands at lo 24..46, 1..23
 const ROOF = { tx: 0, ty: -64, off: 50 };   // roof [70,128,60] at lo 10..70, top at lo 64; chimney at 20..26
-const HOME = { x: 28, y: 55 };              // Lyra's idle sprite origin (lo), standing on that roof
 const LYRA_BOX = SCENES.boxes.idle;         // lo box covering every idle frame (tail, breathing, blink)
 const TIME = { k: 7, box: [33, 146, 360, 56], col: '#f0a040' };  // CATSCAPE title orange
 const DATE = { k: 3, box: [33, 212, 360, 24], col: '#f1e7da' };  // game text cream
@@ -88,6 +88,9 @@ if (!await page.evaluate(() => document.fonts.check('8px "Press Start 2P"') && d
 // ---- weather_art.mjs, loaded into the page as window.WX (it draws with the same lo canvas context).
 await page.addScriptTag({ content: 'window.WX = (() => {' + fs.readFileSync(path.join(HERE, 'weather_art.mjs'), 'utf8').replace(/^export /gm, '') +
   '\nreturn { PHASES, CLOUDS, drawBands, drawPartlyClouds, drawDeck, drawSun, UMBRELLA, drawUmbrella, PRECIP, drawPrecip, drawBolt, drawFog }; })();' });
+// ---- moments.mjs (Lyra's moment timelines), loaded the same way, as window.MOMENTS.
+await page.addScriptTag({ content: 'window.MOMENTS = (() => {' + fs.readFileSync(path.join(HERE, 'moments.mjs'), 'utf8').replace(/^export /gm, '') +
+  '\nreturn { momentAt }; })();' });
 
 // ---- In-page helpers
 await page.evaluate((L) => {
@@ -248,9 +251,8 @@ for (const f of fontSets) for (const ch of f.chars) {
 
 // ---- Animations. Each scene function draws one tick t into lo (and may queue game text/thoughts);
 // frames are written as PNG + meta.json for make_webp.py (loop: play forever, else once per trigger).
-// `o` = { phase, rest }: the phase picks the sky the moment repaints over Lyra's idle spot; rest is the
-// idle pose she wakes from and returns to ('sleep' at night, 'loaf' in the rain), or null when she
-// idles standing.
+// A moment's `o` = { phase, rest, umbrella, moment }: the phase (and umbrella) pick what the moment
+// repaints over Lyra's idle spot; the rest is moments.mjs's.
 async function animation(name, fn, o, ticks, crop, loop) {
   const dir = path.join(FRAMES, name);
   fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
@@ -278,104 +280,46 @@ await page.evaluate(({ HOME, LYRA_BOX }) => {
     __bands(o.phase); __roofsP(o.phase); if (o.umbrella) WX.drawUmbrella(c());
     c().restore();
   };
-  const begin = (o) => { __clearLo(); homePatch(o); };
-  const birdSpr = (t) => ((t >> 2) & 1) ? G.BIRD2 : G.BIRD3;
-  const lerp = (a, b, k) => a + (b - a) * Math.max(0, Math.min(1, k));
-  window.__scene = {
-    // Idle loops: tick value is an index into the pose list (see below).
-    idle(i, o) { __clearLo(); __lyra(HOME.x, HOME.y, window.__IDLES[o.idle][i]); __blit(); },
-
-    // Trot: Lyra trots off along the rooftops to the right and comes back round from the left,
-    // following the roofline with the game's drawWin() easing (fast fall, quick hop up).
-    moment_trot(t, o) {
-      begin(o);
-      const speed = 0.6, start = 10, lap = 71 + 16 + 4;
-      let x = HOME.x, moving = t >= start && t < start + lap / speed;
-      if (moving) { x = HOME.x + (t - start) * speed; if (x > 71 + 2) x -= lap; }
-      // Replay the easing from tick 0 so any tick can be rendered on its own.
-      const posAt = (u) => { let px = HOME.x; if (u >= start && u < start + lap / speed) { px = HOME.x + (u - start) * speed; if (px > 71 + 2) px -= lap; } return px; };
-      let y = HOME.y, target = y;
-      for (let u = 0; u <= t; u++) { target = __roofTop(posAt(u) + 8) - 9; y += (target - y) * (target < y ? 0.35 : 0.5); }
-      const st = { y };
-      const settled = Math.abs(st.y - target) < 1;
-      const bob = moving && settled ? -Math.round(Math.abs(Math.sin(t / 6))) : 0;
-      const spr = !moving ? null : !settled ? G.CAT.jump : ((t >> 3) % 2 ? G.CAT.run1 : G.CAT.run2);
-      __lyra(Math.round(x), Math.round(moving ? st.y : HOME.y) + bob, spr ? { spr } : {});
-      __blit();
-    },
-
-    // Bird: a bird (the game's BIRD sprites and palette) flies in and perches on the roof; Lyra
-    // wiggles, pounces, the bird takes off the way it leaves the bedroom sill (birdPos), Lyra
-    // lands and trots back home.
-    moment_bird(t, o) {
-      begin(o);
-      const perch = { x: 52, y: __roofTop(54) - 5 };
-      if (t < 64) { const k = t / 64; G.drawSprite(birdSpr(t), G.BIRD_PAL, lerp(76, perch.x, k), lerp(8, perch.y, k) - Math.sin(k * Math.PI) * 6, true); }
-      else if (t < 128) G.drawSprite(G.BIRD1, G.BIRD_PAL, perch.x + ((t >> 6) % 3 === 2 ? 1 : 0), perch.y + ((t >> 4) % 4 === 0 ? -1 : 0), ((t - 64) >> 5) % 2 === 1);
-      else { const k = t - 128; G.drawSprite(birdSpr(k), G.BIRD_PAL, perch.x + k * 0.9, perch.y - k * 0.8 - Math.sin(k / 3) * 1.5); }
-      const land = 40;
-      if (t < 124) __lyra(HOME.x + (t >= 96 ? ((t >> 2) & 1) : 0), HOME.y, { blink: t >= 70 && t < 76 });
-      else if (t < 154) { const k = (t - 124) / 30; __lyra(Math.round(lerp(HOME.x, land, k)), Math.round(HOME.y - Math.sin(k * Math.PI) * 12), { spr: G.CAT.jump }); }
-      else if (t < 186) __lyra(land, HOME.y, { blink: t >= 172 && t < 178 });
-      else if (t < 221) __lyra(Math.round(lerp(land, HOME.x, (t - 186) / 35)), HOME.y, { spr: (t >> 3) % 2 ? G.CAT.run1 : G.CAT.run2, flip: true });
-      else __lyra(HOME.x, HOME.y, { flip: t < 232 });
-      __blit();
-    },
-
-    // Mew: the game's own drawCat() meow bubble ("mew") and two paw swipes.
-    moment_mew(t, o) {
-      begin(o);
+  // moments.mjs commands: drawn into lo, then (after the blit) the game's text and thought bubbles,
+  // which it draws on its output canvas.
+  const intoLo = {
+    lyra: ({ what, x, y, spr, ...pose }) => __lyra(x, y, spr ? { ...pose, spr: G.CAT[spr] } : pose),
+    bird: ({ spr, x, y, flip }) => G.drawSprite(G[spr], G.BIRD_PAL, x, y, flip),
+    mew: ({ x, y, meowT, pawT }) => {
       G.state = 'play'; G.S = S_SCENE; G.frame = 1;
-      const p = G.newPlayer(); p.x = HOME.x + 2; p.y = HOME.y - 1;
-      p.meowT = t >= 8 && t < 53 ? 53 - t : 0;
-      p.pawT = t >= 62 && t < 74 ? 74 - t : t >= 82 && t < 94 ? 94 - t : 0;
+      const p = G.newPlayer(); p.x = x; p.y = y; p.meowT = meowT; p.pawT = pawT;
       G.player = p; G.drawCat();
-      __blit();
-      const d = G.dctx; d.setTransform(1, 0, 0, 1, L.OFF, L.OFF); G.flushText(); d.setTransform(1, 0, 0, 1, 0, 0);
     },
-
-    // Stretch: idle -> play-bow stretch (new pose) with a blink -> idle.
-    moment_stretch(t, o) {
-      begin(o);
-      __lyra(HOME.x, HOME.y, t >= 12 && t < 118 ? { pose: 'stretch', blink: t >= 70 && t < 76 } : {});
-      __blit();
-    },
-
-    // Loaf: idle -> loaf (new pose) with two slow blinks -> idle.
-    moment_loaf(t, o) {
-      begin(o);
-      const slow = (t >= 56 && t < 84) || (t >= 112 && t < 140);
-      __lyra(HOME.x, HOME.y, t >= 12 && t < 168 ? { pose: 'loaf', blink: slow } : {});
-      __blit();
-    },
-
-    // Thought: the game's drawThought() bubble with one of Lyra's own lines. At night she stays asleep
-    // (she is dreaming it); in the rain she stays in her loaf.
-    moment_thought(t, o) {
-      begin(o);
-      __lyra(HOME.x, HOME.y, o.rest === 'sleep' ? { pose: 'sleep' } : o.rest ? { pose: o.rest, blink: t >= 120 && t < 126 } : { blink: t >= 120 && t < 126 });
-      __blit();
+  };
+  const onOut = {
+    mew: () => { const d = G.dctx; d.setTransform(1, 0, 0, 1, L.OFF, L.OFF); G.flushText(); d.setTransform(1, 0, 0, 1, 0, 0); },
+    // The bubble over Lyra's head, drawn as the game draws it at its own scale TS.
+    thought: ({ text, t, dur }) => {
       const TS = 2.5, head = 246, top = 324, dy = 18;
       G.state = 'play'; G.S = TS;
       const p = G.newPlayer(); p.x = head / TS - 10; p.y = (top - dy) / TS + 3 + 3; G.player = p;
-      G.thoughts = [{ text: 'Oopsie. Not sorry.', t, dur: 180 }];
+      G.thoughts = [{ text, t, dur }];
       G.cvs = { width: 352, height: 426 };
       const d = G.dctx; d.setTransform(1, 0, 0, 1, 0, dy); G.drawThought(); d.setTransform(1, 0, 0, 1, 0, 0);
       G.cvs = G.realCvs;
     },
+  };
+  window.__scene = {
+    // Idle loops: tick value is an index into the pose list (see below).
+    idle(i, o) { __clearLo(); __lyra(HOME.x, HOME.y, window.__IDLES[o.idle][i]); __blit(); },
 
-    // A moment that starts from a resting idle (asleep at night, loaf in the rain): REST ticks of the
-    // rest pose, then she gets up and the standing moment plays, then REST ticks back in the rest pose.
-    // So every frame-0 and last frame matches that idle's first frame, as the standing moments do.
-    wrapped(t, o) {
-      const REST = 12;
-      if (t < REST || t >= REST + o.len) { begin(o); __lyra(HOME.x, HOME.y, { pose: o.rest }); __blit(); return; }
-      __scene[o.inner](t - REST, o);
+    moment(t, o) {
+      const cmds = MOMENTS.momentAt(o.moment, t, o, __roofTop);
+      for (const { what } of cmds) if (!intoLo[what] && !onOut[what]) throw new Error('unhandled moment command: ' + what);
+      __clearLo(); homePatch(o);
+      for (const cmd of cmds) intoLo[cmd.what]?.(cmd);
+      __blit();
+      for (const cmd of cmds) onOut[cmd.what]?.(cmd);
     },
 
     // Weather loops (weather_art.mjs), full width down to the roofline, or the lightning bolt's box.
     precip(f, o) { __clearLo(); WX.drawPrecip(G.ctx, o.kind, f); __blit(); },
-    bolt(f) { __clearLo(); if (f === 1 || f === 3) WX.drawBolt(G.ctx); __blit(); },
+    bolt(on) { __clearLo(); if (on) WX.drawBolt(G.ctx); __blit(); },
   };
 }, { HOME, LYRA_BOX });
 
@@ -401,13 +345,9 @@ for (const [name, list] of Object.entries(IDLES)) await animation(name, 'idle', 
 // Moments: one set per phase sky, and a wet set per phase under the umbrella (which their patch
 // repaints), starting from her loaf, or asleep at night. The sets are scenes.json's moment_sets
 // (make_scenes.py says which shows when); names are m_<set>_<moment>.
-const MOMENT_TICKS = { trot: 176, bird: 240, mew: 120, thought: 180, stretch: 144, loaf: 180 };
 for (const [set, { phase, rest, umbrella, moments }] of Object.entries(SCENES.moment_sets)) {
-  for (const m of moments) {
-    const inner = 'moment_' + m, len = MOMENT_TICKS[m];
-    if (!rest || m === 'thought') await animation(`m_${set}_${m}`, inner, { phase, rest, umbrella }, evenTicks(len), null, false);
-    else await animation(`m_${set}_${m}`, 'wrapped', { phase, rest, umbrella, inner, len }, evenTicks(len + 24), null, false);
-  }
+  for (const m of moments)
+    await animation(`m_${set}_${m}`, 'moment', { phase, rest, umbrella, moment: m }, evenTicks(momentTicks(m, rest)), null, false);
 }
 
 // Weather loops: precipitation is cropped to the sky above the roofline; the bolt flashes twice
@@ -416,7 +356,7 @@ const precipCrop = await page.evaluate((b) => __pxBox(b), SCENES.boxes.precip);
 for (const [kind, { frames, ms }] of Object.entries(WX.PRECIP))
   await animation(`wx_${kind}`, 'precip', { kind }, Array.from({ length: frames }, (_, f) => [f, ms]), precipCrop, true);
 const boltBox = await page.evaluate((b) => __pxBox(b), SCENES.boxes.bolt);
-await animation('wx_bolt', 'bolt', {}, [[0, 3600], [1, 70], [2, 90], [3, 70], [4, 1200]], boltBox, true);
+await animation('wx_bolt', 'bolt', {}, [[false, 3600], [true, 70], [false, 90], [true, 70], [false, 1200]], boltBox, true);
 
 // ---- Screenshots: the face composited in WFF draw order from the real layer PNGs and animation
 // frames (bg, sky, clouds, umbrella, idle Lyra, moment, weather, time, date), clipped to the round screen (or,

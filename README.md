@@ -62,6 +62,7 @@ node render.mjs        # PNGs, glyphs, animation frames, docs/screenshots, Play 
 python3 make_webp.py   # packs frames into lossless animated WebP (Pillow)
 python3 make_store.py  # flattens the Play art into fastlane/metadata/android/en-GB/images/ (Pillow)
 python3 make_scenes.py # regenerates and checks the scene <Condition> blocks in watchface.xml
+npm test               # checks Lyra's moment timelines (moments.mjs) with node --test
 ```
 
 Which layers each time-of-day × weather scene shows, Lyra's moment sets and the layer boxes are in
