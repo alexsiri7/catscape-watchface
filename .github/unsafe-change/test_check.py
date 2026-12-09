@@ -266,9 +266,9 @@ class Screened(unittest.TestCase):
 
 
 class FakeGitHub:
-    def __init__(self, ref, files, linked=(), open_screened=()):
+    def __init__(self, ref, files, linked=(), open_screened=(), events=None):
         self.ref, self.files, self.linked, self.open_screened = ref, files, list(linked), list(open_screened)
-        self.listed_files = False
+        self.events, self.events_fetched, self.listed_files = events or {}, [], False
 
     def api(self, url):
         return {"body": "", "head": {"ref": self.ref, "sha": "h"}, "base": {"sha": "b"},
@@ -277,8 +277,12 @@ class FakeGitHub:
     def closing_issues(self, pr, body):
         return self.linked
 
-    def open_screened_issues(self, policy):
-        return self.open_screened
+    def open_issues(self, label):
+        return self.open_screened if label == "archon:auto-approved" else []
+
+    def issue_events(self, issue):
+        self.events_fetched.append(issue)
+        return self.events.get(issue, [])
 
     def pr_files(self, pr):
         self.listed_files = True
@@ -286,9 +290,6 @@ class FakeGitHub:
 
     def content(self, path, ref):
         return None
-
-    def vetted(self, issues, policy):
-        return issues
 
     def hold(self, pr, reason, owners):
         self.held = getattr(self, "held", []) + [pr]
@@ -301,45 +302,88 @@ WORKFLOW = f(".github/workflows/build.yml", "modified", patch=added("x"))
 FACE = f("watchface/src/main/res/raw/watchface.xml", "modified", patch=added("<Group/>"))
 
 
+def applicability(ref, linked=(), open_screened=(), force=False):
+    return check.applicability(ref, list(linked), list(open_screened), POLICY, force)
+
+
 class Applicability(unittest.TestCase):
     def test_an_unlinked_factory_pr_is_judged_while_a_screened_issue_is_open(self):
-        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
-        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(applicability("archon/task-x", open_screened=[4]),
+                         (True, "links no screened issue; open screened-only issue(s): #4"))
+
+    def test_a_factory_pr_is_not_applicable_while_no_screened_issue_is_open(self):
+        judge, reason = applicability("archon/task-x")
+        self.assertFalse(judge)
+        self.assertIn("not applicable (factory PR", reason)
+
+    def test_other_branches_still_go_by_the_issues_they_close(self):
+        judge, reason = applicability("fix-typo", open_screened=[4])
+        self.assertFalse(judge)
+        self.assertEqual(reason, "not applicable (the PR closes no issue that only automated screening vetted)")
+        self.assertEqual(applicability("fix-typo", linked=[4, 5]), (True, "closes #4, #5"))
+        self.assertFalse(check.needs_open_screened("fix-typo", [], POLICY, False))
+
+    def test_a_linked_screened_issue_names_the_link_not_the_open_ones(self):
+        self.assertFalse(check.needs_open_screened("archon/task-x", [4], POLICY, False))
+        self.assertEqual(applicability("archon/task-x", linked=[4], open_screened=[8]), (True, "closes #4"))
+
+    def test_a_forced_pr_is_judged_without_reading_open_issues(self):
+        self.assertFalse(check.needs_open_screened("archon/task-x", [], POLICY, True))
+        self.assertEqual(applicability("fix-typo", force=True), (True, "closes (none; forced)"))
+        self.assertEqual(applicability("archon/task-x", open_screened=[4], force=True), (True, "closes (none; forced)"))
+
+
+class Verdict(unittest.TestCase):
+    def test_problems_fail_and_none_pass(self):
+        self.assertEqual(check.verdict(["x: bad"], [WORKFLOW], "closes #4"),
+                         (1, ["x: bad"], "unsafe-change: FAILED (closes #4):"))
+        self.assertEqual(check.verdict([], [FACE, FACE], "closes #4"),
+                         (0, [], "unsafe-change: ok — 2 file(s), nothing on the denylist (closes #4)"))
+
+
+class CheckPr(unittest.TestCase):
+    def test_an_unlinked_factory_pr_is_judged_on_its_files(self):
+        code, _, summary = check.check_pr(FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4]), 1, POLICY)
         self.assertEqual(code, 1)
         self.assertIn("#4", summary)
         code, _, summary = check.check_pr(FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4]), 1, POLICY)
         self.assertEqual(code, 0)
         self.assertIn("ok", summary)
 
-    def test_a_factory_pr_is_not_applicable_while_no_screened_issue_is_open(self):
-        gh = FakeGitHub("archon/task-x", [WORKFLOW])
-        code, _, summary = check.check_pr(gh, 1, POLICY)
-        self.assertEqual(code, 0)
-        self.assertIn("not applicable (factory PR", summary)
-        self.assertFalse(gh.listed_files)
-
-    def test_other_branches_still_go_by_the_issues_they_close(self):
-        gh = FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4])
-        code, _, summary = check.check_pr(gh, 1, POLICY)
-        self.assertEqual(code, 0)
-        self.assertIn("not applicable", summary)
-        self.assertFalse(gh.listed_files)
+    def test_a_pr_that_is_not_applicable_lists_no_files(self):
+        for gh in [FakeGitHub("archon/task-x", [WORKFLOW]), FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4])]:
+            code, _, summary = check.check_pr(gh, 1, POLICY)
+            self.assertEqual(code, 0)
+            self.assertIn("not applicable", summary)
+            self.assertFalse(gh.listed_files)
 
     def test_linking_an_owner_approved_issue_does_not_exempt_a_factory_pr(self):
-        gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[APPROVED_7], open_screened=[SCREENED_4, APPROVED_7])
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[APPROVED_7], open_screened=[SCREENED_4, APPROVED_7],
+                        events={7: OWNER_THEN_FACTORY[:3]})
         code, _, summary = check.check_pr(gh, 1, POLICY)
         self.assertEqual(code, 1)
         self.assertIn("#4", summary)
         self.assertNotIn("#7", summary)
 
-    def test_open_screened_issues_pages_through_and_skips_pull_requests(self):
+    def test_an_unauthorized_approval_holds_a_pr_that_closes_it(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[APPROVED_7], events={7: OWNER_THEN_FACTORY})
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("closes #7", summary)
+
+    def test_events_are_fetched_only_for_approved_issues(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4, APPROVED_7])
+        check.check_pr(gh, 1, POLICY)
+        self.assertEqual(gh.events_fetched, [7])
+
+    def test_open_issues_pages_through_and_skips_pull_requests(self):
         label = [{"name": "archon:auto-approved"}]
         pages = {1: [{"number": n, "labels": label} for n in range(100, 199)] + [{"number": 199, "labels": label, "pull_request": {}}],
                  2: [{"number": 4, "labels": label}, {"number": 5, "labels": label, "pull_request": {}}]}
         gh = check.GitHub("o/r", "t")
         urls = []
         gh.api = lambda url: urls.append(url) or pages[int(url.rsplit("page=", 1)[1])]
-        issues = gh.open_screened_issues(POLICY)
+        issues = gh.open_issues("archon:auto-approved")
         self.assertEqual([i["number"] for i in issues], list(range(100, 199)) + [4])
         self.assertEqual(issues[-1], SCREENED_4)
         self.assertIn("labels=archon%3Aauto-approved&", urls[0])
@@ -363,13 +407,6 @@ OWNER_THEN_FACTORY = [labeled("archon:approved", "alexsiri7"), labeled("bug", "a
                       labeled("archon:approved", "alexsiri7-factory")]
 
 
-def events_github(events_by_issue):
-    gh = check.GitHub("o/r", "t")
-    gh.fetched = []
-    gh.pages = lambda path: gh.fetched.append(path) or events_by_issue[int(path.split("/")[2])]
-    return gh
-
-
 class Approvers(unittest.TestCase):
     def test_approver_is_whoever_last_added_the_label(self):
         self.assertEqual(check.approver(OWNER_THEN_FACTORY, "archon:approved"), "alexsiri7-factory")
@@ -379,36 +416,17 @@ class Approvers(unittest.TestCase):
     def test_only_an_approvers_approval_counts(self):
         by_owner = {"number": 7, "labels": ["archon:auto-approved", "archon:approved"]}
         by_factory = {"number": 8, "labels": ["archon:auto-approved", "archon:approved"]}
-        gh = events_github({7: OWNER_THEN_FACTORY[:3], 8: OWNER_THEN_FACTORY})
-        vetted = gh.vetted([by_owner, by_factory, SCREENED_4], POLICY)
+        issues = [by_owner, by_factory, SCREENED_4]
+        self.assertEqual(check.approvals_to_check(issues, POLICY), [7, 8])
+        vetted = check.vetted(issues, {7: OWNER_THEN_FACTORY[:3], 8: OWNER_THEN_FACTORY}, POLICY)
         self.assertEqual(vetted[0], by_owner)
         self.assertEqual(check.screened(vetted, POLICY), [8, 4])
         self.assertEqual(by_factory["labels"], ["archon:auto-approved", "archon:approved"])
-        self.assertEqual(len(gh.fetched), 2)
 
     def test_without_approvers_any_approval_counts(self):
         policy = {k: v for k, v in POLICY.items() if k != "approvers"}
-        gh = events_github({})
-        self.assertEqual(gh.vetted([APPROVED_7], policy), [APPROVED_7])
-        self.assertEqual(gh.fetched, [])
-
-    def test_a_factory_approved_issue_holds_a_pr_that_closes_it(self):
-        class Vetting(FakeGitHub):
-            vetted = check.GitHub.vetted
-            pages = staticmethod(lambda path: OWNER_THEN_FACTORY)
-        code, _, summary = check.check_pr(Vetting("archon/task-x", [WORKFLOW], linked=[APPROVED_7]), 1, POLICY)
-        self.assertEqual(code, 1)
-        self.assertIn("closes #7", summary)
-
-    def test_an_unauthorized_approval_still_holds_an_unlinked_factory_pr(self):
-        class Vetting(FakeGitHub):
-            vetted = check.GitHub.vetted
-            pages = staticmethod(lambda path: OWNER_THEN_FACTORY)
-        gh = Vetting("archon/task-x", [WORKFLOW], open_screened=[
-            {"number": 8, "labels": ["archon:auto-approved", "archon:approved"]}])
-        code, _, summary = check.check_pr(gh, 1, POLICY)
-        self.assertEqual(code, 1)
-        self.assertIn("#8", summary)
+        self.assertEqual(check.approvals_to_check([APPROVED_7], policy), [])
+        self.assertEqual(check.vetted([APPROVED_7], {}, policy), [APPROVED_7])
 
 
 class Recheck(unittest.TestCase):

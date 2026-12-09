@@ -423,6 +423,54 @@ def factory_branch(ref: str, policy: dict) -> bool:
     return ref.startswith(policy.get("factory_branch_prefix", "archon/"))
 
 
+def approvals_to_check(issues: list[dict], policy: dict) -> list[int]:
+    """Issues whose approved_label vetted() must trace to an adder: none
+    without `approvers`, since then any approval counts."""
+    if not policy.get("approvers"):
+        return []
+    label = policy.get("approved_label", "archon:approved")
+    return [i["number"] for i in issues if label in i["labels"]]
+
+
+def vetted(issues: list[dict], events_by_issue: dict[int, list[dict]], policy: dict) -> list[dict]:
+    """issues, minus an approved_label that no account in `approvers` added;
+    events_by_issue holds the events of each of approvals_to_check(issues)."""
+    approvers = {a.lower() for a in policy.get("approvers") or []}
+    label = policy.get("approved_label", "archon:approved")
+    unauthorized = {n for n in approvals_to_check(issues, policy)
+                    if (approver(events_by_issue[n], label) or "").lower() not in approvers}
+    return [{**i, "labels": [l for l in i["labels"] if l != label]} if i["number"] in unauthorized else i
+            for i in issues]
+
+
+def needs_open_screened(pull_ref: str, linked_numbers: list[int], policy: dict, force: bool) -> bool:
+    """Whether applicability() reads the open screened-only issues: only for a
+    factory PR that links none and is not forced."""
+    return factory_branch(pull_ref, policy) and not linked_numbers and not force
+
+
+def applicability(pull_ref: str, linked_numbers: list[int], open_screened_numbers: list[int],
+                  policy: dict, force: bool) -> tuple[bool, str]:
+    """(judge the PR?, why). A PR is judged when it closes a screened-only
+    issue, or is a factory PR while one is open, or is forced."""
+    factory = factory_branch(pull_ref, policy)
+    unlinked = open_screened_numbers if needs_open_screened(pull_ref, linked_numbers, policy, force) else []
+    if not linked_numbers and not unlinked and not force:
+        if factory:
+            return False, "not applicable (factory PR; no open issue that only automated screening vetted)"
+        return False, "not applicable (the PR closes no issue that only automated screening vetted)"
+    if unlinked:
+        return True, "links no screened issue; open screened-only issue(s): %s" % ", ".join("#%d" % n for n in unlinked)
+    return True, "closes %s" % (", ".join("#%d" % n for n in linked_numbers) or "(none; forced)")
+
+
+def verdict(problems: list[str], files: list[dict], reason: str) -> tuple[int, list[str], str]:
+    """(exit code, problems, summary line) of a judged PR."""
+    if problems:
+        return 1, problems, "unsafe-change: FAILED (%s):" % reason
+    return 0, [], "unsafe-change: ok — %d file(s), nothing on the denylist (%s)" % (len(files), reason)
+
+
 # ── GitHub I/O ───────────────────────────────────────────────────────────────
 
 
@@ -472,9 +520,13 @@ class GitHub:
     def pr_files(self, pr: int) -> list[dict]:
         return self.pages("/pulls/%d/files" % pr)
 
-    def open_screened_issues(self, policy: dict) -> list[dict]:
-        label = urllib.parse.quote(policy.get("screened_label", "archon:auto-approved"))
-        return [issue_labels(i) for i in self.pages("/issues?state=open&labels=%s" % label) if "pull_request" not in i]
+    def open_issues(self, label: str) -> list[dict]:
+        """Open issues (not PRs) carrying `label`, as issue_labels()."""
+        return [issue_labels(i) for i in self.pages("/issues?state=open&labels=%s" % urllib.parse.quote(label))
+                if "pull_request" not in i]
+
+    def issue_events(self, issue: int) -> list[dict]:
+        return self.pages("/issues/%d/events" % issue)
 
     def open_prs(self) -> list[dict]:
         return self.pages("/pulls?state=open")
@@ -503,19 +555,6 @@ class GitHub:
     def comment(self, pr: int, body: str) -> None:
         self.api("/issues/%d/comments" % pr, json.dumps({"body": body.strip()}).encode())
 
-    def vetted(self, issues: list[dict], policy: dict) -> list[dict]:
-        """issues, minus an approved_label that no account in `approvers` added."""
-        approvers = {a.lower() for a in policy.get("approvers") or []}
-        label = policy.get("approved_label", "archon:approved")
-        if not approvers:
-            return issues
-        out = []
-        for i in issues:
-            if label in i["labels"] and (approver(self.pages("/issues/%d/events" % i["number"]), label) or "").lower() not in approvers:
-                i = {**i, "labels": [l for l in i["labels"] if l != label]}
-            out.append(i)
-        return out
-
     def closing_issues(self, pr: int, body: str) -> list[dict]:
         owner, name = self.repo.split("/", 1)
         q = {"query": "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p)"
@@ -527,30 +566,29 @@ class GitHub:
         return [issue_labels(self.api("/issues/%d" % n)) for n in sorted(numbers)]
 
 
+def vetted_screened(gh: GitHub, issues: list[dict], policy: dict) -> list[int]:
+    """screened() of issues once vetted() against their fetched label events."""
+    events = {n: gh.issue_events(n) for n in approvals_to_check(issues, policy)}
+    return screened(vetted(issues, events, policy), policy)
+
+
 def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[int, list[str], str]:
     """(exit code, problems, summary line)."""
     pull = gh.api("/pulls/%d" % pr)
-    nums = screened(gh.vetted(gh.closing_issues(pr, pull.get("body") or ""), policy), policy)
-    factory = factory_branch(pull["head"]["ref"], policy)
-    unlinked = (screened(gh.vetted(gh.open_screened_issues(policy), policy), policy)
-                if factory and not nums and not force else [])
-    if not nums and not unlinked and not force:
-        if factory:
-            return 0, [], "unsafe-change: not applicable (factory PR; no open issue that only automated screening vetted)"
-        return 0, [], "unsafe-change: not applicable (the PR closes no issue that only automated screening vetted)"
+    ref = pull["head"]["ref"]
+    linked = vetted_screened(gh, gh.closing_issues(pr, pull.get("body") or ""), policy)
+    open_screened = (vetted_screened(gh, gh.open_issues(policy.get("screened_label", "archon:auto-approved")), policy)
+                     if needs_open_screened(ref, linked, policy, force) else [])
+    judge, reason = applicability(ref, linked, open_screened, policy, force)
+    if not judge:
+        return 0, [], "unsafe-change: " + reason
     files = gh.pr_files(pr)
     shas = {"base": pull["base"]["sha"], "head": pull["head"]["sha"]}
     problems = []
     if len(files) < pull.get("changed_files", 0):
         problems.append("the API listed %d of %d changed files" % (len(files), pull["changed_files"]))
     problems += evaluate(files, policy, lambda path, side: gh.content(path, shas[side]))
-    if unlinked:
-        why = "links no screened issue; open screened-only issue(s): %s" % ", ".join("#%d" % n for n in unlinked)
-    else:
-        why = "closes %s" % (", ".join("#%d" % n for n in nums) or "(none; forced)")
-    if problems:
-        return 1, problems, "unsafe-change: FAILED (%s):" % why
-    return 0, [], "unsafe-change: ok — %d file(s), nothing on the denylist (%s)" % (len(files), why)
+    return verdict(problems, files, reason)
 
 
 def recheck(gh: GitHub, policy: dict, target_url: str = "") -> int:
@@ -589,33 +627,41 @@ def _publish(what: str, post) -> int:
         return 1
 
 
-def main(argv: list[str]) -> int:
-    if argv[:1] == ["--dry-run"]:
-        args = argv[1:]
-        policy_path = POLICY_PATH
-        if args[:1] == ["--policy"]:
-            policy_path, args = args[1], args[2:]
-        policy = load_policy(policy_path)
-        token = subprocess.run(["gh", "auth", "token"], capture_output=True, text=True, check=True).stdout.strip()
-        repo = os.environ.get("GITHUB_REPOSITORY") or subprocess.run(
-            ["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
-            capture_output=True, text=True, check=True).stdout.strip()
-        gh = GitHub(repo, token)
-        held = 0
-        for n in args:
-            code, problems, summary = check_pr(gh, int(n), policy, force=True)
-            held += code
-            print("#%s %s" % (n, "HOLD" if code else "pass"))
-            for p in problems:
-                print("    - " + p)
-        print("%d of %d would be held" % (held, len(args)))
-        return 0
+def _gh_cli(*args: str) -> str:
+    return subprocess.run(["gh", *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+def dry_run(args: list[str]) -> int:
+    """Print what the check would decide for PR numbers `args`, judging each
+    as if it closed a screened issue; posts nothing."""
+    policy_path = POLICY_PATH
+    if args[:1] == ["--policy"]:
+        policy_path, args = args[1], args[2:]
+    policy = load_policy(policy_path)
+    repo = os.environ.get("GITHUB_REPOSITORY") or _gh_cli("repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner")
+    gh = GitHub(repo, _gh_cli("auth", "token"))
+    held = 0
+    for n in args:
+        code, problems, summary = check_pr(gh, int(n), policy, force=True)
+        held += code
+        print("#%s %s" % (n, "HOLD" if code else "pass"))
+        for p in problems:
+            print("    - " + p)
+    print("%d of %d would be held" % (held, len(args)))
+    return 0
+
+
+def recheck_main() -> int:
+    repo = os.environ["GITHUB_REPOSITORY"]
+    run = os.environ.get("GITHUB_RUN_ID")
+    target_url = "%s/%s/actions/runs/%s" % (
+        os.environ.get("GITHUB_SERVER_URL", "https://github.com"), repo, run) if run else ""
+    return recheck(GitHub(repo, os.environ["GITHUB_TOKEN"]), load_policy(), target_url)
+
+
+def check_one() -> int:
+    """Judge PR_NUMBER and hold it unless it passed or is not applicable."""
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
-    if argv[:1] == ["--recheck"]:
-        run = os.environ.get("GITHUB_RUN_ID")
-        target_url = "%s/%s/actions/runs/%s" % (
-            os.environ.get("GITHUB_SERVER_URL", "https://github.com"), os.environ["GITHUB_REPOSITORY"], run) if run else ""
-        return recheck(gh, load_policy(), target_url)
     pr = int(os.environ["PR_NUMBER"])
     policy = load_policy()
     owners = policy.get("approvers") or []
@@ -630,6 +676,14 @@ def main(argv: list[str]) -> int:
     if code:
         gh.hold(pr, "\n".join([summary] + ["- " + p for p in problems]), owners)
     return code
+
+
+def main(argv: list[str]) -> int:
+    if argv[:1] == ["--dry-run"]:
+        return dry_run(argv[1:])
+    if argv[:1] == ["--recheck"]:
+        return recheck_main()
+    return check_one()
 
 
 if __name__ == "__main__":
