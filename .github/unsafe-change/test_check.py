@@ -376,6 +376,12 @@ class CheckPr(unittest.TestCase):
         check.check_pr(gh, 1, POLICY)
         self.assertEqual(gh.events_fetched, [7])
 
+    def test_an_unauthorized_approval_still_holds_an_unlinked_factory_pr(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[APPROVED_7], events={7: OWNER_THEN_FACTORY})
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("#7", summary)
+
     def test_open_issues_pages_through_and_skips_pull_requests(self):
         label = [{"name": "archon:auto-approved"}]
         pages = {1: [{"number": n, "labels": label} for n in range(100, 199)] + [{"number": 199, "labels": label, "pull_request": {}}],
