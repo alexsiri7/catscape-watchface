@@ -1,10 +1,10 @@
 // NEW ART, not drawn by the game. Catscape only has a night sky, so the watch face's time-of-day skies
 // and weather (issue #5) are drawn here, in the game's own way: flat colour bands and 1x fillRect
-// pixels into the game's 320x192 `lo` canvas, scaled x6 with smoothing off by render.mjs, exactly like
+// pixels into the game's 320x192 `lo` canvas, scaled x6 with smoothing off by the renderer, exactly like
 // drawNightSky / drawRooftops. No gradients, no anti-aliasing: every colour below is a flat fill.
 //
-// All coordinates are lo pixels of the face's 71x71 window (see render.mjs "Layout"). Nothing here
-// may touch LYRA_BOX (lo x 23..48, y 47..64) except the sky band and roof that render.mjs's moment
+// All coordinates are lo pixels of the face's 71x71 window (see layout.mjs). Nothing here
+// may touch LYRA_BOX (lo x 23..48, y 47..64) except the sky band and roof that animations.mjs's moment
 // patch repaints, because the moments repaint only band + roof over Lyra's idle spot. The one
 // exception is the rain umbrella, which the wet moment sets' patch repaints as well (see UMBRELLA).
 
@@ -104,7 +104,7 @@ export function drawSun(c, phase) {
 // ribs and rim, the game's #20121e for the tip and its brown #5a3a2a for the shaft, which goes down
 // behind Lyra into the roof. The canopy spans lo x 25..47 over her idle spot; its rim points stop at
 // lo y 53, above standing Lyra's ears (y 55), so every moment fits under it. Its position and size
-// are scenes.json boxes.umbrella too (the watch face places the layer there); render.mjs checks they agree.
+// are scenes.json boxes.umbrella too (the watch face places the layer there); layers.mjs checks they agree.
 export const UMBRELLA = {
   x: 25, y: 44,
   pal: { l: '#6cc4bc', b: '#4aa39c', d: '#2f6f6b', k: '#20121e', s: '#5a3a2a' },

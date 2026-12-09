@@ -3,14 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { HOME, MOMENT_TICKS, momentAt, momentTicks, trotX } from './moments.mjs';
+import { ROOT, SCENES, LO, STEP } from './layout.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const SCENES = JSON.parse(fs.readFileSync(path.join(HERE, 'scenes.json'), 'utf8'));
-const GAME = fs.readFileSync(path.join(HERE, '../../reference/game.js'), 'utf8');
+const GAME = fs.readFileSync(path.join(ROOT, 'reference/game.js'), 'utf8');
 const BIRD = JSON.parse(GAME.match(/^const BIRD1 = (\[.*\]);$/m)[1]);
-const LO = 71, STEP = 4;  // the scene window and render.mjs's frame step, in lo pixels and ticks
 const flatRoof = () => HOME.y + 9;  // a roof whose top is under Lyra's feet everywhere
 const lyraOf = (cmds) => cmds.find(c => c.what === 'lyra');
 const shown = (cmd) => Object.fromEntries(Object.entries(cmd).filter(([, v]) => v !== false));

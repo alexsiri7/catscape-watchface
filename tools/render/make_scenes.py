@@ -49,7 +49,7 @@ CONDITIONS = {
     14: "partly",     # PARTLY_CLOUDY
     15: "partly",     # WINDY (scudding clouds)
 }
-# Which layers each scene shows, the moment sets and the lo-pixel boxes: shared with render.mjs.
+# Which layers each scene shows, the moment sets and the lo-pixel boxes: shared with layout.mjs.
 SCENES = json.loads((pathlib.Path(__file__).resolve().parent / "scenes.json").read_text())
 WEATHERS = SCENES["weathers"]
 WET = set(SCENES["wet"])

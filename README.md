@@ -66,7 +66,7 @@ npm test               # checks Lyra's moment timelines (moments.mjs) with node 
 ```
 
 Which layers each time-of-day × weather scene shows, Lyra's moment sets and the layer boxes are in
-`tools/render/scenes.json`, read by `render.mjs` and `make_scenes.py`: change a scene there and re-run `node render.mjs`,
+`tools/render/scenes.json`, read by `layout.mjs` and `make_scenes.py`: change a scene there and re-run `node render.mjs`,
 `python3 make_webp.py`, `python3 make_store.py` and `python3 make_scenes.py`.
 
 The time-of-day skies, clouds, sun, rain, snow, lightning, fog and Lyra's umbrella are new art in `tools/render/weather_art.mjs`
