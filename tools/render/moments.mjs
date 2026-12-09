@@ -1,6 +1,7 @@
 // Lyra's moments as timelines: what is drawn at game tick t, as a list of draw commands. Plain module, no
-// DOM: render.mjs loads it into the page as window.MOMENTS (like weather_art.mjs) and its __scene.moment
-// draws the commands with the game's own functions; moments.test.mjs checks the timelines with node --test.
+// DOM: game_page.mjs loads it into the page as window.MOMENTS (like weather_art.mjs), animations.mjs's
+// __scene.moment draws the commands with the game's own functions, and moments.test.mjs checks the
+// timelines with node --test.
 //
 // Commands, drawn in order into the scene (lo pixels):
 //   { what: 'lyra', x, y, pose?, spr?, blink?, flip? }  __lyra; spr names a game CAT sprite ('jump', 'run1'...)

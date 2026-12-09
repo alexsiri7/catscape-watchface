@@ -14,7 +14,7 @@ and memory check, and art rendered from source. The differences are below.
 ## Source of the art
 - `reference/game.js` and `reference/index.html` are verbatim copies of alexsiri7/catscape `public/` at
   **dba466188210036bf285f9724c03e330a472fb2f** (origin/main, 2026-10-23).
-- `tools/render/render.mjs` loads the game page in headless Chromium with the game's own test-hook flag set, so the
+- `tools/render/game_page.mjs` loads the game page in headless Chromium with the game's own test-hook flag set, so the
   IIFE defines everything and returns before starting its loop. game.js is served with two harness-only edits:
   `const cvs` becomes `let cvs` (so the thought bubble can be laid out against a narrower virtual screen), and one
   line before the test hook exposes the drawing functions on `window.__G`.
@@ -142,7 +142,7 @@ and memory check, and art rendered from source. The differences are below.
   `tools/render/make_scenes.py` from that table. Which layers each weather shows, the moment sets and the layer
   boxes (in game pixels, ×6 on the face) are in `tools/render/scenes.json`, which `render.mjs` reads too, so the
   screenshots, the animations' crops and the watch face come from one table. Whether an animation loops is set
-  where `render.mjs` renders it and written into its `meta.json`, which `make_webp.py` reads. The spec doesn't say what an expression that reads an unavailable
+  where `animations.mjs` renders it and written into its `meta.json`, which `make_webp.py` reads. The spec doesn't say what an expression that reads an unavailable
   source (any weather value while weather is unavailable, or `HOURS.1.IS_DAY` with no hourly forecast) does, so no
   expression mixes them: each Compare belongs to one of three groups (no weather → clock only; weather with the
   hourly forecast; weather without it), each reading only sources that are valid whenever its guard holds. The
@@ -172,7 +172,7 @@ and memory check, and art rendered from source. The differences are below.
   A moment that starts from a rest pose holds that pose for 12 ticks at each end, so its first and last frames
   match the idle's first frame, as the standing moments do.
 - **Moment timelines** (what Lyra and the bird do at each tick, as draw commands) are plain functions in
-  `tools/render/moments.mjs`, outside the browser; `render.mjs` only draws the commands with the game's functions.
+  `tools/render/moments.mjs`, outside the browser; `animations.mjs` only draws the commands with the game's functions.
   `node --test` in `tools/render` checks them: every moment set's first and last frames are its idle's first frame
   at her idle spot, the trot comes back to it without a jump on screen, and the bird keeps out of her idle box
   until she pounces.
@@ -232,7 +232,7 @@ and memory check, and art rendered from source. The differences are below.
   never overlaps either. Like the time and date, it draws above the moments.
 - **Glyphs:** `-` and `°` added to both date glyph sets (`gd_minus`, `gd_deg`, `ad_minus`, `ad_deg`), from Press
   Start 2P like the rest. Screenshots show a sample `12°` whenever the scene has weather (and in ambient).
-- **Renderer:** `render.mjs` takes an optional `CHROME_PATH` for hosts where Playwright's own Chromium can't be
+- **Renderer:** `game_page.mjs` takes an optional `CHROME_PATH` for hosts where Playwright's own Chromium can't be
   downloaded. Re-rendering with a different Chromium changed the anti-aliased text in the thought-bubble frames and
   the store icon/feature graphic by a few pixels; those were left at their previous renders.
 

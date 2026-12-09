@@ -3,7 +3,7 @@
 // drawSprite(), the game's CAT_PAL letters (o orange, d dark stripe, w white, k eye/dark, p nose),
 // bottom row = feet line, facing right. Each reuses her real head (CAT_TOP rows 0-3, cols 11-14:
 // "o..o" / "oooo" / "okok" / "oopo"), her back stripes and her white chin/paws.
-// render.mjs draws them with the game's own drawSprite, exactly like the game's sprites.
+// game_page.mjs's __lyra draws them with the game's own drawSprite, exactly like the game's sprites.
 export const LYRA_POSES = {
   // Loaf: legs tucked, head resting low on the body, tail wrapped along the bottom.
   loaf: [
