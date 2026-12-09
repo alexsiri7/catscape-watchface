@@ -1,0 +1,32 @@
+{
+  "K": 6,
+  "weathers": ["none", "clear", "partly", "cloudy", "fog", "rain", "heavyrain", "storm", "snow", "heavysnow", "sleet"],
+  "sky_visible": ["none", "clear", "partly"],
+  "clouds": {
+    "partly": "partly",
+    "cloudy": "deck", "rain": "deck", "heavyrain": "deck", "snow": "deck", "heavysnow": "deck", "sleet": "deck",
+    "storm": "storm"
+  },
+  "wet": ["rain", "heavyrain", "storm", "sleet"],
+  "precip": {
+    "rain": ["wx_rain"], "heavyrain": ["wx_heavyrain"], "storm": ["wx_heavyrain", "wx_bolt"],
+    "snow": ["wx_snow"], "heavysnow": ["wx_heavysnow"], "sleet": ["wx_sleet"]
+  },
+  "fog": ["fog"],
+  "moment_sets": {
+    "night": { "phase": "night", "rest": "sleep", "umbrella": false, "moments": ["trot", "mew", "thought", "stretch"] },
+    "dawn": { "phase": "dawn", "rest": null, "umbrella": false, "moments": ["trot", "bird", "mew", "thought", "stretch", "loaf"] },
+    "day": { "phase": "day", "rest": null, "umbrella": false, "moments": ["trot", "bird", "mew", "thought", "stretch", "loaf"] },
+    "dusk": { "phase": "dusk", "rest": null, "umbrella": false, "moments": ["trot", "bird", "mew", "thought", "stretch", "loaf"] },
+    "dawn_wet": { "phase": "dawn", "rest": "loaf", "umbrella": true, "moments": ["mew", "thought", "stretch"] },
+    "day_wet": { "phase": "day", "rest": "loaf", "umbrella": true, "moments": ["mew", "thought", "stretch"] },
+    "dusk_wet": { "phase": "dusk", "rest": "loaf", "umbrella": true, "moments": ["mew", "thought", "stretch"] },
+    "night_wet": { "phase": "night", "rest": "sleep", "umbrella": true, "moments": ["mew", "thought", "stretch"] }
+  },
+  "boxes": {
+    "idle": [23, 47, 26, 18],
+    "precip": [0, 0, 71, 64],
+    "bolt": [55, 38, 10, 18],
+    "umbrella": [25, 44, 23, 20]
+  }
+}

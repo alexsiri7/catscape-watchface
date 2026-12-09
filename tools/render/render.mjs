@@ -31,16 +31,19 @@ const RES = path.join(ROOT, 'watchface/src/main/res/drawable-nodpi');
 const FRAMES = path.join(HERE, 'out/frames');
 const SHOTS = path.join(ROOT, 'docs/screenshots');
 const STORE = path.join(HERE, 'out/store');
+// Which layers each phase x weather scene shows, the moment sets and the lo-pixel boxes, shared with
+// make_scenes.py (which writes the same table into the watch face's conditions).
+const SCENES = JSON.parse(fs.readFileSync(path.join(HERE, 'scenes.json'), 'utf8'));
 fs.rmSync(FRAMES, { recursive: true, force: true });
 for (const d of [RES, FRAMES, SHOTS, STORE, path.join(SHOTS, 'scenes')]) fs.mkdirSync(d, { recursive: true });
 
 // ---- Layout (see DECISIONS.md). The face is 426x426 units = Pixel Watch 5 pixels, 1:1.
 // The scene is a 71x71 window of game pixels scaled x6 (exactly 426 px).
-const PX = 426, K = 6, LO = 71, OFF = 0;
+const PX = 426, K = SCENES.K, LO = 71, OFF = 0;
 const SKY = { tx: -224, ty: -19 };          // moon (game 248..270, 20..42) lands at lo 24..46, 1..23
 const ROOF = { tx: 0, ty: -64, off: 50 };   // roof [70,128,60] at lo 10..70, top at lo 64; chimney at 20..26
 const HOME = { x: 28, y: 55 };              // Lyra's idle sprite origin (lo), standing on that roof
-const LYRA_BOX = [23, 47, 26, 18];          // lo box covering every idle frame (tail, breathing, blink)
+const LYRA_BOX = SCENES.boxes.idle;         // lo box covering every idle frame (tail, breathing, blink)
 const TIME = { k: 7, box: [33, 146, 360, 56], col: '#f0a040' };  // CATSCAPE title orange
 const DATE = { k: 3, box: [33, 212, 360, 24], col: '#f1e7da' };  // game text cream
 // Temperature: the date's glyphs on their own line under it, ending above the umbrella's apex (y 264).
@@ -84,7 +87,7 @@ if (!await page.evaluate(() => document.fonts.check('8px "Press Start 2P"') && d
 
 // ---- weather_art.mjs, loaded into the page as window.WX (it draws with the same lo canvas context).
 await page.addScriptTag({ content: 'window.WX = (() => {' + fs.readFileSync(path.join(HERE, 'weather_art.mjs'), 'utf8').replace(/^export /gm, '') +
-  '\nreturn { PHASES, CLOUDS, drawBands, drawPartlyClouds, drawDeck, drawSun, UMBRELLA, drawUmbrella, PRECIP, drawPrecip, BOLT_BOX, drawBolt, drawFog }; })();' });
+  '\nreturn { PHASES, CLOUDS, drawBands, drawPartlyClouds, drawDeck, drawSun, UMBRELLA, drawUmbrella, PRECIP, drawPrecip, drawBolt, drawFog }; })();' });
 
 // ---- In-page helpers
 await page.evaluate((L) => {
@@ -201,7 +204,9 @@ for (const p of PHASE_NAMES) {
 }
 // The umbrella (rain-type weather, every phase): one small layer cropped to its own box, shared by all
 // four phases, drawn behind Lyra (between the clouds and idle Lyra).
-const UMB_BOX = [WX.UMBRELLA.x, WX.UMBRELLA.y, WX.UMBRELLA.rows[0].length, WX.UMBRELLA.rows.length];
+const UMB_BOX = SCENES.boxes.umbrella;
+if (String(UMB_BOX) !== String([WX.UMBRELLA.x, WX.UMBRELLA.y, WX.UMBRELLA.rows[0].length, WX.UMBRELLA.rows.length]))
+  throw new Error('weather_art.mjs UMBRELLA no longer fills scenes.json boxes.umbrella');
 await page.evaluate(() => { __clearLo(); WX.drawUmbrella(window.__G.ctx); __blit(); });
 save(path.join(RES, 'umbrella.png'), await page.evaluate((b) => __png(__pxBox(b)), UMB_BOX));
 
@@ -242,10 +247,11 @@ for (const f of fontSets) for (const ch of f.chars) {
 }
 
 // ---- Animations. Each scene function draws one tick t into lo (and may queue game text/thoughts);
-// frames are written as PNG + meta.json for make_webp.py. `o` = { phase, rest }: the phase picks the
-// sky the moment repaints over Lyra's idle spot; rest is the idle pose she wakes from and returns to
-// ('sleep' at night, 'loaf' in the rain), or null when she idles standing.
-async function animation(name, fn, o, ticks, crop, holds) {
+// frames are written as PNG + meta.json for make_webp.py (loop: play forever, else once per trigger).
+// `o` = { phase, rest }: the phase picks the sky the moment repaints over Lyra's idle spot; rest is the
+// idle pose she wakes from and returns to ('sleep' at night, 'loaf' in the rain), or null when she
+// idles standing.
+async function animation(name, fn, o, ticks, crop, loop) {
   const dir = path.join(FRAMES, name);
   fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir, { recursive: true });
   const durations = [];
@@ -255,7 +261,7 @@ async function animation(name, fn, o, ticks, crop, holds) {
     save(path.join(dir, String(n++).padStart(4, '0') + '.png'), b64);
     durations.push(Math.round(ms));
   }
-  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ durations, box: crop, holds }));
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ durations, box: crop, loop }));
 }
 const evenTicks = (total) => Array.from({ length: Math.ceil(total / STEP) }, (_, i) => [i * STEP, STEP * TICK_MS]);
 
@@ -390,48 +396,33 @@ const IDLES = {
   ],
 };
 await page.evaluate((idles) => { window.__IDLES = idles; }, Object.fromEntries(Object.entries(IDLES).map(([k, v]) => [k, v.map(p => p[0])])));
-for (const [name, list] of Object.entries(IDLES)) await animation(name, 'idle', { idle: name }, list.map((p, i) => [i, p[1]]), box, null);
+for (const [name, list] of Object.entries(IDLES)) await animation(name, 'idle', { idle: name }, list.map((p, i) => [i, p[1]]), box, true);
 
-// Moments: one set per phase sky (and a wet set by day, where she starts from her loaf). The sets
-// and which shows when are in make_scenes.py (MOMENTS_*); names are m_<set>_<moment>.
+// Moments: one set per phase sky, and a wet set per phase under the umbrella (which their patch
+// repaints), starting from her loaf, or asleep at night. The sets are scenes.json's moment_sets
+// (make_scenes.py says which shows when); names are m_<set>_<moment>.
 const MOMENT_TICKS = { trot: 176, bird: 240, mew: 120, thought: 180, stretch: 144, loaf: 180 };
-// The wet sets (rain, heavy rain, storm, sleet) are under the umbrella, which their patch repaints;
-// night_wet is the night set in the rain: asleep under the umbrella, and no trot in the rain.
-const MOMENT_SETS = {
-  night: { phase: 'night', rest: 'sleep', moments: ['trot', 'mew', 'thought', 'stretch'] },
-  dawn: { phase: 'dawn', rest: null, moments: ['trot', 'bird', 'mew', 'thought', 'stretch', 'loaf'] },
-  day: { phase: 'day', rest: null, moments: ['trot', 'bird', 'mew', 'thought', 'stretch', 'loaf'] },
-  dusk: { phase: 'dusk', rest: null, moments: ['trot', 'bird', 'mew', 'thought', 'stretch', 'loaf'] },
-  dawn_wet: { phase: 'dawn', rest: 'loaf', umbrella: true, moments: ['mew', 'thought', 'stretch'] },
-  day_wet: { phase: 'day', rest: 'loaf', umbrella: true, moments: ['mew', 'thought', 'stretch'] },
-  dusk_wet: { phase: 'dusk', rest: 'loaf', umbrella: true, moments: ['mew', 'thought', 'stretch'] },
-  night_wet: { phase: 'night', rest: 'sleep', umbrella: true, moments: ['mew', 'thought', 'stretch'] },
-};
-for (const [set, { phase, rest, umbrella = false, moments }] of Object.entries(MOMENT_SETS)) {
+for (const [set, { phase, rest, umbrella, moments }] of Object.entries(SCENES.moment_sets)) {
   for (const m of moments) {
     const inner = 'moment_' + m, len = MOMENT_TICKS[m];
-    if (!rest || m === 'thought') await animation(`m_${set}_${m}`, inner, { phase, rest, umbrella }, evenTicks(len), null);
-    else await animation(`m_${set}_${m}`, 'wrapped', { phase, rest, umbrella, inner, len }, evenTicks(len + 24), null);
+    if (!rest || m === 'thought') await animation(`m_${set}_${m}`, inner, { phase, rest, umbrella }, evenTicks(len), null, false);
+    else await animation(`m_${set}_${m}`, 'wrapped', { phase, rest, umbrella, inner, len }, evenTicks(len + 24), null, false);
   }
 }
 
 // Weather loops: precipitation is cropped to the sky above the roofline; the bolt flashes twice
 // every ~5 s in its own small box.
-const PRECIP_CROP = [0, 0, PX, 64 * K];
+const precipCrop = await page.evaluate((b) => __pxBox(b), SCENES.boxes.precip);
 for (const [kind, { frames, ms }] of Object.entries(WX.PRECIP))
-  await animation(`wx_${kind}`, 'precip', { kind }, Array.from({ length: frames }, (_, f) => [f, ms]), PRECIP_CROP, null);
-const boltBox = await page.evaluate((b) => __pxBox(b), WX.BOLT_BOX);
-await animation('wx_bolt', 'bolt', {}, [[0, 3600], [1, 70], [2, 90], [3, 70], [4, 1200]], boltBox, null);
+  await animation(`wx_${kind}`, 'precip', { kind }, Array.from({ length: frames }, (_, f) => [f, ms]), precipCrop, true);
+const boltBox = await page.evaluate((b) => __pxBox(b), SCENES.boxes.bolt);
+await animation('wx_bolt', 'bolt', {}, [[0, 3600], [1, 70], [2, 90], [3, 70], [4, 1200]], boltBox, true);
 
 // ---- Screenshots: the face composited in WFF draw order from the real layer PNGs and animation
 // frames (bg, sky, clouds, umbrella, idle Lyra, moment, weather, time, date), clipped to the round screen (or,
 // with square, unclipped and scaled up by an integer factor, for the Play listing, which wants square
 // Wear OS screenshots without the round mask). Time 10:08, Thu 22 Oct 2026. Which layers a phase x
-// weather scene uses is make_scenes.py's table, mirrored here.
-const SKY_VISIBLE = new Set(['none', 'clear', 'partly']);
-const DECK = new Set(['cloudy', 'rain', 'heavyrain', 'snow', 'heavysnow', 'sleet']);
-const WET = new Set(['rain', 'heavyrain', 'storm', 'sleet']);
-const PRECIP_RES = { rain: ['wx_rain'], heavyrain: ['wx_heavyrain'], storm: ['wx_heavyrain', 'wx_bolt'], snow: ['wx_snow'], heavysnow: ['wx_heavysnow'], sleet: ['wx_sleet'] };
+// weather scene uses is scenes.json, read the way make_scenes.py's reference model reads it.
 const umbAt = (await page.evaluate((b) => __pxBox(b), UMB_BOX)).slice(0, 2);
 const resPng = (name) => fs.readFileSync(path.join(RES, name + '.png')).toString('base64');
 const frame = (name, i) => {
@@ -439,19 +430,16 @@ const frame = (name, i) => {
   return { b64: fs.readFileSync(path.join(FRAMES, name, String(i).padStart(4, '0') + '.png')).toString('base64'), at: meta.box ? meta.box.slice(0, 2) : [0, 0] };
 };
 function sceneLayers({ phase = 'night', weather = 'none', moment = null, t = 0, idleFrame = 0 }) {
+  const set = SCENES.wet.includes(weather) ? `${phase}_wet` : phase, ms = SCENES.moment_sets[set];
   const L = [{ b64: resPng(`bg_${phase}`), at: [0, 0] }];
-  if (SKY_VISIBLE.has(weather)) L.push({ b64: resPng(`sky_${phase}`), at: [0, 0] });
-  const cloud = weather === 'partly' ? 'partly' : DECK.has(weather) ? 'deck' : weather === 'storm' ? 'storm' : null;
+  if (SCENES.sky_visible.includes(weather)) L.push({ b64: resPng(`sky_${phase}`), at: [0, 0] });
+  const cloud = SCENES.clouds[weather];
   if (cloud) L.push({ b64: resPng(`cloud_${cloud}_${phase}`), at: [0, 0] });
-  if (WET.has(weather)) L.push({ b64: resPng('umbrella'), at: umbAt });
-  const idle = phase === 'night' ? 'lyra_sleep' : WET.has(weather) ? 'lyra_loaf' : 'lyra_idle';
-  L.push(frame(idle, idleFrame));
-  if (moment) {
-    const set = WET.has(weather) ? `${phase}_wet` : phase;
-    L.push(frame(`m_${set}_${moment}`, Math.round(t / STEP)));
-  }
-  for (const r of PRECIP_RES[weather] || []) L.push(frame(r, r === 'wx_bolt' ? 1 : 2));
-  if (weather === 'fog') L.push({ b64: resPng(`fog_${phase}`), at: [0, 0] });
+  if (ms.umbrella) L.push({ b64: resPng('umbrella'), at: umbAt });
+  L.push(frame(`lyra_${ms.rest ?? 'idle'}`, idleFrame));
+  if (moment) L.push(frame(`m_${set}_${moment}`, Math.round(t / STEP)));
+  for (const r of SCENES.precip[weather] || []) L.push(frame(r, r === 'wx_bolt' ? 1 : 2));
+  if (SCENES.fog.includes(weather)) L.push({ b64: resPng(`fog_${phase}`), at: [0, 0] });
   return L;
 }
 // Screenshots show a sample temperature whenever the scene has weather (the watch hides it otherwise).
@@ -497,12 +485,11 @@ async function sheet(file, scenes) {
   }, shots));
 }
 for (const f of fs.readdirSync(SHOTS)) if (/^moment_.*\.png$/.test(f)) fs.rmSync(path.join(SHOTS, f));
-const WEATHERS = ['none', 'clear', 'partly', 'cloudy', 'fog', 'rain', 'heavyrain', 'storm', 'snow', 'heavysnow', 'sleet'];
 const SHEET_PHASES = ['dawn', 'day', 'dusk', 'night'];
 await shot(path.join(RES, 'preview.png'), { phase: 'day', weather: 'clear' });  // PREVIEW_TIME is 10:08
 await shot(path.join(SHOTS, 'active.png'), { phase: 'day', weather: 'clear' });
 await shot(path.join(SHOTS, 'ambient.png'), { ambient: true });
-for (const w of WEATHERS) await sheet(path.join(SHOTS, 'scenes', `${w}.png`), SHEET_PHASES.map(phase => ({ phase, weather: w })));
+for (const w of SCENES.weathers) await sheet(path.join(SHOTS, 'scenes', `${w}.png`), SHEET_PHASES.map(phase => ({ phase, weather: w })));
 const MOMENT_T = { trot: 40, bird: 136, mew: 30, thought: 90, stretch: 60, loaf: 40 };
 for (const [m, t] of Object.entries(MOMENT_T)) await shot(path.join(SHOTS, `moment_${m}.png`), { phase: 'day', weather: 'clear', moment: m, t });
 await sheet(path.join(SHOTS, 'scenes', 'moments_day.png'), [['trot', 40], ['bird', 136], ['mew', 30], ['thought', 90], ['stretch', 60], ['loaf', 40]].map(([m, t]) => ({ phase: 'day', weather: 'partly', moment: m, t })));
