@@ -55,10 +55,15 @@ files hold the detail, so don't repeat it here.
 
 ## Factory (Archon)
 
-This repo is worked on by the Archon factory (issue pickup, PR review, PR maintenance). PRs for issues that only
-the factory's automated screening vetted (`archon:auto-approved`) must pass the `unsafe-change` check
-(`.github/unsafe-change.yml`). It holds changes to CI and workflows, Gradle files (including the signing config and
-the wrapper), `AndroidManifest.xml`, `tools/play/`, `fastlane/`, `docs/privacy-policy.md`, `CLAUDE.md`, new
-dependencies, and added lines matching `code_patterns` for the owner: processes, environment variables, network,
-dynamic code, and paths outside the checkout or into `.git`/tool config; in XML, only eval calls and dunders. Other
-watch face XML, drawables, `tools/render/` changes and docs pass. Add the `hold` label to park a PR.
+This repo is worked on by the Archon factory (issue pickup, PR review, PR maintenance). Every factory PR
+(an `archon/*` branch or the factory app as author), and any other PR closing an issue that only automated screening
+vetted (`archon:auto-approved` without an approver's `archon:approved`), must pass the `unsafe-change` check
+(`.github/unsafe-change.yml`). A screened label stays in force unless an approver removes it, and on a PR the check
+judges a `hold` label only lifts when an approver removes it (otherwise the check fails and puts `hold` back,
+including if the label was deleted from the repo); that lift is temporary, so a later push, other PR event, or
+recheck sweep restores `hold` while the PR still fails. It holds changes to CI and workflows, Gradle files
+(including the signing config and the wrapper), `AndroidManifest.xml`, `tools/play/`, `fastlane/`,
+`docs/privacy-policy.md`, `CLAUDE.md`, new dependencies, and added lines matching `code_patterns` for the owner:
+processes, environment variables, network, dynamic code, and paths outside the checkout or into `.git`/tool config;
+in XML, only eval calls and dunders. Other watch face XML, drawables, `tools/render/` changes and docs pass. Add the
+`hold` label to park a PR.

@@ -532,7 +532,7 @@ class Screened(unittest.TestCase):
             {"number": 2, "labels": ["archon:auto-approved", "archon:approved", "type:bug-report"]},
             {"number": 3, "labels": ["bug"]},
             {"number": 4, "labels": ["archon:auto-approved"]},
-        ], POLICY), [1, 4])
+        ], POLICY, lambda n: []), [1, 4])
 
     def test_closing_keywords(self):
         self.assertEqual(check.body_closing_refs("Fixes #12, closes: #3 and resolved #7; not #9", "o/r"),
@@ -564,11 +564,12 @@ class Screened(unittest.TestCase):
 
 
 class FakeGitHub:
-    def __init__(self, ref, files, linked=(), open_screened=(), events=None, author="someone",
-                 head_sha="h", base_sha="b", contents=None):
-        self.ref, self.files, self.linked, self.open_screened = ref, files, list(linked), list(open_screened)
+    def __init__(self, ref, files, linked=(), events=None, author="someone",
+                 head_sha="h", base_sha="b", contents=None, labels=()):
+        self.ref, self.files, self.linked = ref, files, list(linked)
         self.author, self.head_sha, self.base_sha, self.contents = author, head_sha, base_sha, contents or {}
         self.events, self.events_fetched, self.compared, self.content_reads = events or {}, [], [], []
+        self.labels = [{"name": l} for l in labels]
 
     @property
     def listed_files(self):
@@ -577,13 +578,10 @@ class FakeGitHub:
     def api(self, url):
         return {"body": "", "user": {"login": self.author},
                 "head": {"ref": self.ref, "sha": self.head_sha}, "base": {"sha": self.base_sha},
-                "changed_files": len(self.files)}
+                "changed_files": len(self.files), "labels": self.labels}
 
     def closing_issues(self, pr, body):
         return self.linked, []
-
-    def open_issues(self, label):
-        return self.open_screened if label == "archon:auto-approved" else []
 
     def issue_events(self, issue):
         self.events_fetched.append(issue)
@@ -612,8 +610,8 @@ def pull_obj(ref, login="someone"):
     return {"head": {"ref": ref}, "user": None if login is None else {"login": login}}
 
 
-def applicability(factory, linked=(), open_screened=(), force=False):
-    return check.applicability(factory, list(linked), list(open_screened), force)
+def applicability(factory, linked=(), force=False):
+    return check.applicability(factory, list(linked), force)
 
 
 class Applicability(unittest.TestCase):
@@ -629,35 +627,21 @@ class Applicability(unittest.TestCase):
         self.assertFalse(check.is_factory(pull_obj("fix-typo", "alex-siri-ltd-factory[bot]"), no_accounts))
         self.assertTrue(check.is_factory(pull_obj("archon/task-x", "someone"), no_accounts))
 
-    def test_an_unlinked_factory_pr_is_judged_while_a_screened_issue_is_open(self):
-        self.assertEqual(applicability(True, open_screened=[4]),
-                         (True, "links no screened issue; open screened-only issue(s): #4"))
+    def test_a_factory_pr_is_always_judged(self):
+        self.assertEqual(applicability(True), (True, "factory PR"))
+        self.assertEqual(applicability(True, linked=["#4"]), (True, "closes #4"))
 
-    def test_a_factory_pr_is_not_applicable_while_no_screened_issue_is_open(self):
-        judge, reason = applicability(True)
-        self.assertFalse(judge)
-        self.assertIn("not applicable (factory PR", reason)
-
-    def test_non_factory_prs_still_go_by_the_issues_they_close(self):
-        judge, reason = applicability(False, open_screened=[4])
-        self.assertFalse(judge)
-        self.assertEqual(reason, "not applicable (the PR closes no issue that only automated screening vetted)")
+    def test_non_factory_prs_go_by_the_issues_they_close(self):
+        self.assertEqual(applicability(False),
+                         (False, "not applicable (the PR closes no issue that only automated screening vetted)"))
         self.assertEqual(applicability(False, linked=["#4", "#5"]), (True, "closes #4, #5"))
-        self.assertFalse(check.needs_open_screened(False, [], False))
 
-    def test_a_linked_screened_issue_names_the_link_not_the_open_ones(self):
-        self.assertFalse(check.needs_open_screened(True, ["#4"], False))
-        self.assertEqual(applicability(True, linked=["#4"], open_screened=[8]), (True, "closes #4"))
-
-    def test_a_forced_pr_is_judged_without_reading_open_issues(self):
-        self.assertFalse(check.needs_open_screened(True, [], True))
+    def test_a_forced_pr_is_judged(self):
         self.assertEqual(applicability(False, force=True), (True, "closes (none; forced)"))
-        self.assertEqual(applicability(True, open_screened=[4], force=True), (True, "closes (none; forced)"))
 
     def test_unverified_closing_references_are_judged(self):
         self.assertEqual(applicability(False, linked=["other/repo#4"]), (True, "closes other/repo#4"))
         self.assertEqual(applicability(False, linked=["#4", "more than 20 issues"]), (True, "closes #4, more than 20 issues"))
-        self.assertFalse(check.needs_open_screened(True, ["other/repo#4"], False))
 
 
 class Verdict(unittest.TestCase):
@@ -671,28 +655,27 @@ class Verdict(unittest.TestCase):
 class CheckPr(unittest.TestCase):
     def test_an_unlinked_factory_pr_is_judged_on_its_files(self):
         code, _, summary, sha = check.check_pr(
-            FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4], head_sha="h1"), 1, POLICY)
+            FakeGitHub("archon/task-x", [WORKFLOW], head_sha="h1"), 1, POLICY)
         self.assertEqual((code, sha), (1, "h1"))
-        self.assertIn("#4", summary)
+        self.assertIn("factory PR", summary)
         code, _, summary, sha = check.check_pr(
-            FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4], head_sha="h2"), 1, POLICY)
+            FakeGitHub("archon/task-x", [FACE], head_sha="h2"), 1, POLICY)
         self.assertEqual((code, sha), (0, "h2"))
         self.assertIn("ok", summary)
 
     def test_a_non_factory_branch_pr_from_a_factory_account_is_judged(self):
-        gh = FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4], author="alex-siri-ltd-factory[bot]")
+        gh = FakeGitHub("fix-typo", [WORKFLOW], author="alex-siri-ltd-factory[bot]")
         code, _, summary, _ = check.check_pr(gh, 1, POLICY)
         self.assertEqual(code, 1)
-        self.assertIn("#4", summary)
+        self.assertIn("factory PR", summary)
         self.assertTrue(gh.listed_files)
 
     def test_a_pr_that_is_not_applicable_lists_no_files(self):
-        for gh in [FakeGitHub("archon/task-x", [WORKFLOW]),
-                   FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4], author="alexsiri7")]:
-            code, _, summary, sha = check.check_pr(gh, 1, POLICY)
-            self.assertEqual((code, sha), (0, "h"))
-            self.assertIn("not applicable", summary)
-            self.assertFalse(gh.listed_files)
+        gh = FakeGitHub("fix-typo", [WORKFLOW], author="alexsiri7")
+        code, _, summary, sha = check.check_pr(gh, 1, POLICY)
+        self.assertEqual((code, sha), (0, "h"))
+        self.assertIn("not applicable", summary)
+        self.assertFalse(gh.listed_files)
 
     def test_an_incomplete_file_list_fails_the_pr(self):
         class Truncated(FakeGitHub):
@@ -700,7 +683,7 @@ class CheckPr(unittest.TestCase):
                 return {**super().api(url), "changed_files": len(self.files) + 1}
 
         code, problems, summary, _ = check.check_pr(
-            Truncated("archon/task-x", [FACE], open_screened=[SCREENED_4]), 1, POLICY)
+            Truncated("archon/task-x", [FACE]), 1, POLICY)
         self.assertEqual((code, problems), (1, ["the API listed 1 of 2 changed files"]))
         self.assertIn("FAILED", summary)
 
@@ -708,29 +691,27 @@ class CheckPr(unittest.TestCase):
         many = [f("watchface/src/main/res/drawable-nodpi/f%d.webp" % i, "modified")
                 for i in range(check.COMPARE_FILE_LIMIT)]
         code, problems, summary, _ = check.check_pr(
-            FakeGitHub("archon/task-x", many, open_screened=[SCREENED_4]), 1, POLICY)
+            FakeGitHub("archon/task-x", many), 1, POLICY)
         self.assertEqual((code, problems), (1, ["the compare API reached its 300-file limit"]))
         self.assertIn("FAILED", summary)
 
     def test_a_moved_head_raises_when_an_expected_head_is_given(self):
-        gh = FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4], head_sha="sha_clean")
+        gh = FakeGitHub("archon/task-x", [FACE], head_sha="sha_clean")
         with self.assertRaises(check.HeadMoved):
             check.check_pr(gh, 1, POLICY, expected_head="sha_evil")
         self.assertFalse(gh.listed_files)
 
-        gh_na = FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4], head_sha="sha_new")
+        gh_na = FakeGitHub("fix-typo", [WORKFLOW], head_sha="sha_new")
         code, problems, summary, _ = check.check_pr(gh_na, 1, POLICY, expected_head="sha_old")
         self.assertEqual((code, problems), (0, []))
         self.assertIn("not applicable", summary)
         self.assertFalse(gh_na.listed_files)
 
     def test_linking_an_owner_approved_issue_does_not_exempt_a_factory_pr(self):
-        gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[APPROVED_7], open_screened=[SCREENED_4, APPROVED_7],
-                        events={7: OWNER_THEN_FACTORY[:3]})
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[APPROVED_7], events={7: OWNER_THEN_FACTORY[:3]})
         code, _, summary, _ = check.check_pr(gh, 1, POLICY)
         self.assertEqual(code, 1)
-        self.assertIn("#4", summary)
-        self.assertNotIn("#7", summary)
+        self.assertIn("factory PR", summary)
 
     def test_an_unauthorized_approval_holds_a_pr_that_closes_it(self):
         gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[APPROVED_7], events={7: OWNER_THEN_FACTORY})
@@ -738,16 +719,10 @@ class CheckPr(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("closes #7", summary)
 
-    def test_events_are_fetched_only_for_approved_issues(self):
-        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4, APPROVED_7])
+    def test_issue_events_are_fetched_only_where_labels_do_not_settle_it(self):
+        gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[SCREENED_4, APPROVED_7])
         check.check_pr(gh, 1, POLICY)
-        self.assertEqual(gh.events_fetched, [7])
-
-    def test_an_unauthorized_approval_still_holds_an_unlinked_factory_pr(self):
-        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[APPROVED_7], events={7: OWNER_THEN_FACTORY})
-        code, _, summary, _ = check.check_pr(gh, 1, POLICY)
-        self.assertEqual(code, 1)
-        self.assertIn("#7", summary)
+        self.assertEqual(gh.events_fetched, [7, 1])  # the approved issue, then the PR's own (hold)
 
     def test_compare_files_reads_the_three_dot_compare(self):
         gh = check.GitHub("o/r", "t")
@@ -756,18 +731,13 @@ class CheckPr(unittest.TestCase):
         self.assertEqual(gh.compare_files("b1", "h1"), [FACE])
         self.assertEqual(urls, ["/compare/b1...h1"])
 
-    def test_open_issues_pages_through_and_skips_pull_requests(self):
-        label = [{"name": "archon:auto-approved"}]
-        pages = {1: [{"number": n, "labels": label} for n in range(100, 199)] + [{"number": 199, "labels": label, "pull_request": {}}],
-                 2: [{"number": 4, "labels": label}, {"number": 5, "labels": label, "pull_request": {}}]}
+    def test_pages_reads_until_a_short_page(self):
+        pages = {1: list(range(100)), 2: [100]}
         gh = check.GitHub("o/r", "t")
         urls = []
         gh.api = lambda url: urls.append(url) or pages[int(url.rsplit("page=", 1)[1])]
-        issues = gh.open_issues("archon:auto-approved")
-        self.assertEqual([i["number"] for i in issues], list(range(100, 199)) + [4])
-        self.assertEqual(issues[-1], SCREENED_4)
-        self.assertIn("labels=archon%3Aauto-approved&", urls[0])
-        self.assertEqual(len(urls), 2)
+        self.assertEqual(gh.issue_events(4), list(range(101)))
+        self.assertEqual(urls, ["/issues/4/events?per_page=100&page=%d" % n for n in (1, 2)])
 
     def test_closing_issues_joins_graphql_links_and_body_references(self):
         issues = {4: {"number": 4, "labels": [{"name": "archon:auto-approved"}]},
@@ -849,6 +819,8 @@ class CheckPr(unittest.TestCase):
                             "head": {"ref": "fix-typo", "sha": "h"}, "base": {"sha": "b"}, "changed_files": len(files)}
                 if url.endswith("/graphql"):
                     return pr_gql
+                if url.startswith("/issues/1/events?"):
+                    return []
                 raise AssertionError("unexpected lookup: %s" % url)
 
             pr_gh.api = pr_api
@@ -873,6 +845,8 @@ class CheckPr(unittest.TestCase):
                             "head": {"ref": "fix-typo", "sha": "h"}, "base": {"sha": "b"}, "changed_files": len(files)}
                 if url.endswith("/graphql"):
                     return gql
+                if "/events?" in url:
+                    return []
                 n = int(url.rsplit("/", 1)[1])
                 return {"number": n, "labels": []}
 
@@ -922,7 +896,7 @@ class Approvers(unittest.TestCase):
         self.assertEqual(check.approvals_to_check(issues, POLICY), [7, 8])
         vetted = check.vetted(issues, {7: OWNER_THEN_FACTORY[:3], 8: OWNER_THEN_FACTORY}, POLICY)
         self.assertEqual(vetted[0], by_owner)
-        self.assertEqual(check.screened(vetted, POLICY), [8, 4])
+        self.assertEqual(check.screened(vetted, POLICY, {}.get), [8, 4])
         self.assertEqual(by_factory["labels"], ["archon:auto-approved", "archon:approved"])
 
     def test_without_approvers_any_approval_counts(self):
@@ -931,13 +905,114 @@ class Approvers(unittest.TestCase):
         self.assertEqual(check.vetted([APPROVED_7], {}, policy), [APPROVED_7])
 
 
+def unlabeled(label, login):
+    return labeled(label, login, "unlabeled")
+
+
+BOT = "alex-siri-ltd-factory[bot]"
+UNLABELED_4 = {"number": 4, "labels": ["security"]}
+
+
+class Removals(unittest.TestCase):
+    def screened(self, events, policy=POLICY):
+        return check.screened([UNLABELED_4], policy, {4: events}.get)
+
+    def test_only_an_approvers_removal_of_the_screened_label_counts(self):
+        label = "archon:auto-approved"
+        self.assertEqual(self.screened([labeled(label, BOT), unlabeled(label, BOT)]), [4])
+        self.assertEqual(self.screened([labeled(label, BOT), unlabeled(label, "alexsiri7")]), [])
+        self.assertEqual(self.screened([labeled(label, BOT), unlabeled(label, BOT),
+                                        labeled(label, BOT), unlabeled(label, "alexsiri7")]), [])
+        self.assertEqual(self.screened([unlabeled("bug", BOT)]), [])
+        policy = {k: v for k, v in POLICY.items() if k != "approvers"}
+        self.assertEqual(self.screened([unlabeled(label, "alexsiri7")], policy), [4])
+
+    def test_events_are_fetched_once_and_a_stripped_approval_exposes_a_removal(self):
+        events = [unlabeled("archon:auto-approved", BOT), labeled("archon:approved", BOT)]
+        gh = FakeGitHub("x", [], events={7: events})
+        issues = [{"number": 7, "labels": ["archon:approved"]}, UNLABELED_4]
+        self.assertEqual(check.vetted_screened(gh, issues, POLICY), [7])
+        self.assertEqual(sorted(gh.events_fetched), [4, 7])
+
+    def test_a_hold_only_an_approver_lifts(self):
+        for login, expected in [(BOT, 1), ("alexsiri7", 0)]:
+            gh = FakeGitHub("fix-typo", [FACE], linked=[SCREENED_4], events={1: [unlabeled("hold", login)]})
+            code, problems, _, _ = check.check_pr(gh, 1, POLICY)
+            self.assertEqual(code, expected, login)
+            self.assertEqual(any("`hold`" in p for p in problems), bool(expected))
+
+    def test_deleting_or_renaming_a_label_does_not_bypass_screened_or_hold(self):
+        label = "archon:auto-approved"
+        self.assertEqual(self.screened([labeled(label, BOT)]), [4])
+        self.assertEqual(check.screened([{"number": 4, "labels": ["renamed"]}], POLICY, {4: [labeled(label, BOT)]}.get), [4])
+        self.assertEqual(self.screened([labeled(label, BOT), unlabeled(label, "alexsiri7")]), [])
+
+        gh = FakeGitHub("archon/task-x", [FACE], events={1: [labeled("hold", "alexsiri7")]})
+        code, problems, _, _ = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("`hold`" in p for p in problems))
+
+        gh_present = FakeGitHub("archon/task-x", [FACE], events={1: [labeled("hold", "alexsiri7")]}, labels=["hold"])
+        self.assertEqual(check.check_pr(gh_present, 1, POLICY)[0], 0)
+
+    def test_hold_added_during_check_is_not_reported_as_removed(self):
+        class AddedMidCheck(FakeGitHub):
+            def issue_events(self, issue):
+                self.labels = [{"name": "hold"}]
+                return [labeled("hold", "alexsiri7")]
+
+        code, problems, _, _ = check.check_pr(AddedMidCheck("archon/task-x", [FACE]), 1, POLICY)
+        self.assertEqual((code, problems), (0, []))
+
+    def test_hold_removed_during_check_is_reported_unless_an_approver_removed_it(self):
+        class RemovedMidCheck(FakeGitHub):
+            def issue_events(self, issue):
+                before = list(super().issue_events(issue))
+                if self.labels:
+                    self.labels = []
+                    self.events[issue] = before + [unlabeled("hold", self.remover)]
+                return before
+
+        for login, expected in [("alexsiri7", 0), (BOT, 1)]:
+            with self.subTest(login=login):
+                gh = RemovedMidCheck("archon/task-x", [FACE], events={1: [labeled("hold", "alexsiri7")]}, labels=["hold"])
+                gh.remover = login
+                self.assertEqual(check.check_pr(gh, 1, POLICY)[0], expected)
+
+
 class Recheck(unittest.TestCase):
+    def test_unlabelling_a_screened_issue_still_fails_and_holds_on_recheck(self):
+        class Sweep(FakeGitHub):
+            def __init__(self):
+                super().__init__(
+                    "fix-typo",
+                    [WORKFLOW],
+                    linked=[UNLABELED_4],
+                    events={4: [labeled("archon:auto-approved", BOT), unlabeled("archon:auto-approved", BOT)]},
+                    head_sha="sha1",
+                )
+                self.posted = []
+
+            def open_prs(self):
+                return [{"number": 1, "head": {"sha": "sha1"}}]
+
+            def post_status(self, sha, state, description, target_url=""):
+                self.posted.append((sha, state, description, target_url))
+
+        gh = Sweep()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.recheck(gh, POLICY, "https://x/run"), 0)
+        self.assertEqual(len(gh.posted), 1)
+        self.assertEqual(gh.posted[0][:2], ("sha1", "failure"))
+        self.assertIn("closes #4", gh.posted[0][2])
+        self.assertEqual(gh.held, [1])
+
     def test_every_open_pr_gets_a_status_for_its_current_verdict(self):
         prs = {1: [WORKFLOW], 2: [FACE], 3: None}
 
         class Sweep(FakeGitHub):
             def __init__(self):
-                super().__init__("archon/task-x", [], open_screened=[SCREENED_4])
+                super().__init__("archon/task-x", [])
                 self.posted = []
 
             def open_prs(self):
@@ -974,7 +1049,7 @@ class Recheck(unittest.TestCase):
 
         class RacingSweep(FakeGitHub):
             def __init__(self):
-                super().__init__("archon/task-x", [], open_screened=[SCREENED_4])
+                super().__init__("archon/task-x", [])
                 self.posted = []
 
             def open_prs(self):
@@ -1011,7 +1086,7 @@ class Recheck(unittest.TestCase):
 
         class RacingFilesSweep(FakeGitHub):
             def __init__(self):
-                super().__init__("archon/task-x", [], open_screened=[SCREENED_4], contents=contents)
+                super().__init__("archon/task-x", [], contents=contents)
                 self.posted = []
                 self.live = {1: "sha1_evil", 2: "sha2_clean"}
 
@@ -1044,7 +1119,7 @@ class Recheck(unittest.TestCase):
     def test_a_publish_failure_does_not_stop_the_rest_of_the_sweep(self):
         class Sweep(FakeGitHub):
             def __init__(self):
-                super().__init__("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+                super().__init__("archon/task-x", [WORKFLOW])
                 self.posted = []
 
             def open_prs(self):
@@ -1068,7 +1143,7 @@ class Recheck(unittest.TestCase):
     def test_a_hold_failure_does_not_stop_the_rest_of_the_sweep(self):
         class Sweep(FakeGitHub):
             def __init__(self):
-                super().__init__("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+                super().__init__("archon/task-x", [WORKFLOW])
                 self.posted = []
 
             def open_prs(self):
@@ -1117,24 +1192,24 @@ class Main(unittest.TestCase):
             return check.main([])
 
     def test_a_pr_that_does_not_pass_is_held(self):
-        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+        gh = FakeGitHub("archon/task-x", [WORKFLOW])
         self.assertEqual(self.run_main(gh), 1)
         self.assertEqual(gh.held, [1])
         self.assertIn(".github/workflows/build.yml", gh.hold_reasons[0][0])
 
-        gh = FakeGitHub("archon/task-x", [WORKFLOW], open_screened=[SCREENED_4])
+        gh = FakeGitHub("archon/task-x", [WORKFLOW])
         gh.compare_files = mock.Mock(side_effect=OSError("api down"))
         with self.assertRaises(OSError):
             self.run_main(gh)
         self.assertEqual(gh.held, [1])
         self.assertIn("api down", gh.hold_reasons[0][0])
 
-        gh = FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4])
+        gh = FakeGitHub("archon/task-x", [FACE])
         self.assertEqual(self.run_main(gh), 0)
         self.assertFalse(hasattr(gh, "held"))
 
     def test_a_pr_whose_head_moved_before_check_one_fails_without_holding(self):
-        gh = FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4], head_sha="sha_clean")
+        gh = FakeGitHub("archon/task-x", [FACE], head_sha="sha_clean")
         self.assertEqual(self.run_main(gh, head_sha="sha_evil"), 1)
         self.assertFalse(hasattr(gh, "held"))
         self.assertFalse(gh.listed_files)
@@ -1142,10 +1217,29 @@ class Main(unittest.TestCase):
     def test_missing_or_empty_pr_head_sha_fails_closed(self):
         for head_sha, exc in ((None, KeyError), ("", ValueError)):
             with self.subTest(head_sha=head_sha):
-                gh = FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4])
+                gh = FakeGitHub("archon/task-x", [FACE])
                 with self.assertRaises(exc):
                     self.run_main(gh, head_sha=head_sha)
                 self.assertEqual(gh.held, [1])
+    def test_unlabeled_runs_respect_latest_hold_event_while_other_events_rehold(self):
+        lifted_history = [unlabeled("hold", "alexsiri7")]
+        re_held_then_bot = [unlabeled("hold", "alexsiri7"), labeled("hold", "github-actions[bot]"), unlabeled("hold", BOT)]
+        re_added = [unlabeled("hold", "alexsiri7"), labeled("hold", "alexsiri7")]
+        cases = [
+            ("hold", "h", lifted_history, False),
+            ("bug", "h", lifted_history, True),
+            ("hold", "stale", lifted_history, False),  # moved head: the newer commit's run holds
+            ("hold", "h", re_held_then_bot, True),
+            ("hold", "h", re_added, True),
+            ("hold", "h", [], True),
+            ("", "h", lifted_history, True),
+        ]
+        for label, sha, history, held in cases:
+            with self.subTest(label=label, sha=sha, history=history):
+                gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[SCREENED_4], events={1: history})
+                with mock.patch.dict(os.environ, {"EVENT_LABEL": label}):
+                    self.assertEqual(self.run_main(gh, head_sha=sha), 1)
+                self.assertEqual(hasattr(gh, "held"), held)
 
 
 class Api(unittest.TestCase):
@@ -1274,7 +1368,6 @@ class Hold(unittest.TestCase):
             if url == "/pulls/1" else base_api(url, data)
         )
         gh.closing_issues = lambda pr, body: ([], [])
-        gh.open_issues = lambda label: [SCREENED_4]
         gh.compare_files = lambda base, head: files
 
         env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "PR_NUMBER": "1", "PR_HEAD_SHA": "h"}
@@ -1285,7 +1378,7 @@ class Hold(unittest.TestCase):
         url, body = gh.sent[1]
         self.assertEqual(url, "/issues/1/comments")
         expected = "\n".join(
-            ["unsafe-change: FAILED (links no screened issue; open screened-only issue(s): #4):"]
+            ["unsafe-change: FAILED (factory PR):"]
             + ["- " + p for p in check.evaluate(files, POLICY)]
         )
         self.assertIn(bad_path, expected)

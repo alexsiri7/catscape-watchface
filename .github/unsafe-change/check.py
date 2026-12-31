@@ -4,8 +4,10 @@
 The factory (interstellarai.net ops/cron) screens issues that public
 channels file (site suggestions, Sentry events, ...) and labels the ones it
 lets an agent work `archon:auto-approved`. A PR that closes such an issue
-(without the owner's `archon:approved`) fails this check only if it does
-something on the denylist in .github/unsafe-change.yml:
+(without the owner's `archon:approved`), or that comes from a factory
+branch, fails this check if it lost its `hold` label without an approver
+removing it (see below), or if it does something on the denylist in
+.github/unsafe-change.yml:
 
   1. touches CI/deploy/infra/agent-instruction paths (deny_paths + extra_deny_paths);
   2. touches a path naming secrets/credential/auth handling (sensitive_path_words,
@@ -30,33 +32,46 @@ contents from the API as data.
 
 Which issues a PR closes comes from its body, which its author writes. So a
 factory PR (from a factory_branch_prefix branch or a factory_accounts author)
-is judged while any screened-only issue is open, whatever its body links.
-Cross-repo closing references and lists longer than 20 cannot be vetted
-locally, so they are treated as screened. Other PRs that close no
-screened-only issue pass at once ("not applicable").
+is always judged, whatever its body links and whatever state any issue is in
+(the factory can close and relabel issues). Cross-repo closing references and
+lists longer than 20 cannot be vetted locally, so they are treated as
+screened. Other PRs that close no screened-only issue pass at once ("not
+applicable").
+
+A screened label stays in force when an account outside `approvers` removes
+it or deletes/renames it from the repository, and so does `hold`: a judged
+PR whose `hold` is missing after being applied (unless an approver last
+removed it) does not pass, and is labelled again.
 
 An `archon:approved` counts only when the policy's `approvers` include the
 account whose `labeled` event last added it (GitHub cannot restrict who
 applies a label); otherwise the issue stays screened-only.
 
-A verdict also depends on issue labels and on the checker and policy on the
-base branch, which change without a PR event. unsafe-change-recheck.yml
-re-judges every open PR when they do (issue events, pushes to main touching
-the check) and publishes the verdict as a commit status in the same
-`unsafe-change` context on the commit it judged; pr-maintenance requires every
-entry of that name to pass. Label changes made with a workflow's
-GITHUB_TOKEN start no workflow, so they trigger no recheck.
+A verdict also depends on issue labels, repository labels, and the checker
+and policy on the base branch, which change without a PR event.
+unsafe-change-recheck.yml re-judges every open PR when they do (issue events,
+repository label edits/deletions, pushes to main touching the check) and
+publishes the verdict as a commit status in the same `unsafe-change` context
+on the commit it judged; pr-maintenance requires every entry of that name to
+pass. Label changes made with a workflow's GITHUB_TOKEN start no workflow, so
+they trigger no recheck.
 
 pr-maintenance reads that check only for a PR that links an issue whose
 labels alone say screened-only: not for one whose `archon:approved` an
-account outside `approvers` added, nor for a factory PR that links none.
+account outside `approvers` added, for a screened label someone removed, nor
+for a factory PR that links none.
 So any failing verdict or evaluation error, in either mode, also labels the
-PR `hold`, which pr-maintenance skips before reading checks, and comments why,
-mentioning the approvers: pr-maintenance tells no one about a PR it skips. If
-the label cannot be added, the comment says so. Only the owner removes the
-label; a later pass does not. When a `pull_request_target` run sees that the
-PR head has already moved past its event commit, it exits non-zero without
-adding `hold`, since the newer commit gets its own run.
+PR `hold` (which pr-maintenance skips before reading checks) and comments
+why, mentioning the approvers: pr-maintenance tells no one about a PR it
+skips. If the label cannot be added, the comment says so. The only exception
+is an `unlabeled` PR run for `hold` on the PR's current head whose latest
+`hold` event is an approver's removal: that run still fails the check and
+leaves `hold` off. That lift is temporary: any later commit or other PR
+event, any unrelated label removal, or a `--recheck` sweep puts `hold` back
+while the PR still fails. A later pass does not remove `hold`; only an
+approver removes it. When a `pull_request_target` run sees that the PR head
+has already moved past its event commit, it exits non-zero without adding
+`hold`, since the newer commit gets its own run.
 
 Usage (CI): GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo PR_NUMBER=n PR_HEAD_SHA=sha check.py
 Recheck:    GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo check.py --recheck
@@ -463,12 +478,42 @@ def evaluate(files: list[dict], policy: dict, fetch=None) -> list[str]:
     return [p for f in files for p in _file_problems(f, rules, get)]
 
 
-def screened(issues: list[dict], policy: dict) -> list[int]:
-    """Issues only automated screening vetted (no owner approval)."""
+def is_approver(login: str | None, policy: dict) -> bool:
+    """Whether `login` is in `approvers` (case-insensitive; empty means nobody)."""
+    return (login or "").lower() in {a.lower() for a in policy.get("approvers") or []}
+
+
+def _last_label_change(events: list[dict], label: str) -> dict | None:
+    changes = [e for e in events if e.get("event") in ("labeled", "unlabeled")
+               and (e.get("label") or {}).get("name") == label]
+    return changes[-1] if changes else None
+
+
+def approver_removed(events: list[dict], label: str, policy: dict) -> bool:
+    """Whether `label` was last changed by an approver removing it."""
+    last = _last_label_change(events, label)
+    return bool(last and last["event"] == "unlabeled"
+                and is_approver((last.get("actor") or {}).get("login"), policy))
+
+
+def removed_by_other(events: list[dict], label: str, policy: dict) -> bool:
+    """Whether `label` was applied and not last removed (`unlabeled`) by an
+    approver. Covers `unlabeled` by an account outside `approvers` and
+    deleting or renaming the repository label when the caller checks the label
+    is absent."""
+    return bool(_last_label_change(events, label)) and not approver_removed(events, label, policy)
+
+
+def screened(issues: list[dict], policy: dict, events_of) -> list[int]:
+    """Issues only automated screening vetted (no owner approval). A screened
+    label that a non-approver removed or deleted/renamed from the repository
+    still counts. events_of(number) returns an issue's events; it is called
+    only for issues with neither label."""
     screened_label = policy.get("screened_label", "archon:auto-approved")
     approved_label = policy.get("approved_label", "archon:approved")
-    return [i["number"] for i in issues
-            if screened_label in i["labels"] and approved_label not in i["labels"]]
+    return [i["number"] for i in issues if approved_label not in i["labels"]
+            and (screened_label in i["labels"]
+                 or removed_by_other(events_of(i["number"]), screened_label, policy))]
 
 
 def approver(events: list[dict], label: str) -> str | None:
@@ -500,10 +545,9 @@ def approvals_to_check(issues: list[dict], policy: dict) -> list[int]:
 def vetted(issues: list[dict], events_by_issue: dict[int, list[dict]], policy: dict) -> list[dict]:
     """issues, minus an approved_label that no account in `approvers` added;
     events_by_issue holds the events of each of approvals_to_check(issues)."""
-    approvers = {a.lower() for a in policy.get("approvers") or []}
     label = policy.get("approved_label", "archon:approved")
     unauthorized = {n for n in approvals_to_check(issues, policy)
-                    if (approver(events_by_issue[n], label) or "").lower() not in approvers}
+                    if not is_approver(approver(events_by_issue[n], label), policy)}
     return [{**i, "labels": [l for l in i["labels"] if l != label]} if i["number"] in unauthorized else i
             for i in issues]
 
@@ -524,25 +568,16 @@ def body_closing_refs(body: str, repo: str) -> tuple[set[int], set[str]]:
     return numbers, cross
 
 
-def needs_open_screened(factory: bool, linked_refs: list[str], force: bool) -> bool:
-    """Whether applicability() reads the open screened-only issues: only for a
-    factory PR that links none and is not forced."""
-    return factory and not linked_refs and not force
-
-
-def applicability(factory: bool, linked_refs: list[str], open_screened_numbers: list[int],
-                  force: bool) -> tuple[bool, str]:
+def applicability(factory: bool, linked_refs: list[str], force: bool) -> tuple[bool, str]:
     """(judge the PR?, why). A PR is judged when it closes a screened-only
-    issue (or an unverified closing reference), or is a factory PR while one
-    is open, or is forced."""
-    unlinked = open_screened_numbers if needs_open_screened(factory, linked_refs, force) else []
-    if not linked_refs and not unlinked and not force:
-        if factory:
-            return False, "not applicable (factory PR; no open issue that only automated screening vetted)"
-        return False, "not applicable (the PR closes no issue that only automated screening vetted)"
-    if unlinked:
-        return True, "links no screened issue; open screened-only issue(s): %s" % ", ".join("#%d" % n for n in unlinked)
-    return True, "closes %s" % (", ".join(linked_refs) or "(none; forced)")
+    issue (or an unverified closing reference), is a factory PR, or is forced."""
+    if linked_refs:
+        return True, "closes %s" % ", ".join(linked_refs)
+    if factory:
+        return True, "factory PR"
+    if force:
+        return True, "closes (none; forced)"
+    return False, "not applicable (the PR closes no issue that only automated screening vetted)"
 
 
 def verdict(problems: list[str], files: list[dict], reason: str) -> tuple[int, list[str], str]:
@@ -608,11 +643,6 @@ class GitHub:
     def compare_files(self, base: str, head: str) -> list[dict]:
         """Changed files for base...head (3-dot diff; GitHub caps this at 300)."""
         return self.api("/compare/%s...%s" % (urllib.parse.quote(base, safe=""), urllib.parse.quote(head, safe="")))["files"]
-
-    def open_issues(self, label: str) -> list[dict]:
-        """Open issues (not PRs) carrying `label`, as issue_labels()."""
-        return [issue_labels(i) for i in self.pages("/issues?state=open&labels=%s" % urllib.parse.quote(label))
-                if "pull_request" not in i]
 
     def issue_events(self, issue: int) -> list[dict]:
         return self.pages("/issues/%d/events" % issue)
@@ -685,7 +715,24 @@ class GitHub:
 def vetted_screened(gh: GitHub, issues: list[dict], policy: dict) -> list[int]:
     """screened() of issues once vetted() against their fetched label events."""
     events = {n: gh.issue_events(n) for n in approvals_to_check(issues, policy)}
-    return screened(vetted(issues, events, policy), policy)
+    return screened(vetted(issues, events, policy), policy,
+                    lambda n: events[n] if n in events else gh.issue_events(n))
+
+
+def hold_removed_by_other(gh: GitHub, pr: int, policy: dict) -> bool:
+    """Whether the PR lost HELD_LABEL other than by an approver removing it.
+
+    Labels and events come from separate requests, so the label can change in
+    between. The events read before the labels rule out a `hold` just added;
+    those read after, one an approver just removed.
+    """
+    def removed() -> bool:
+        return removed_by_other(gh.issue_events(pr), HELD_LABEL, policy)
+
+    def absent() -> bool:
+        return all(l["name"] != HELD_LABEL for l in gh.api("/pulls/%d" % pr)["labels"])
+
+    return removed() and absent() and removed()
 
 
 class HeadMoved(Exception):
@@ -697,12 +744,9 @@ def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False,
     """(exit code, problems, summary line, head SHA the verdict belongs to)."""
     pull = gh.api("/pulls/%d" % pr)
     head_sha, base_sha = pull["head"]["sha"], pull["base"]["sha"]
-    factory = is_factory(pull, policy)
     local_issues, unverified = gh.closing_issues(pr, pull.get("body") or "")
     linked = ["#%d" % n for n in vetted_screened(gh, local_issues, policy)] + unverified
-    open_screened = (vetted_screened(gh, gh.open_issues(policy.get("screened_label", "archon:auto-approved")), policy)
-                     if needs_open_screened(factory, linked, force) else [])
-    judge, reason = applicability(factory, linked, open_screened, force)
+    judge, reason = applicability(is_factory(pull, policy), linked, force)
     if not judge:
         return 0, [], "unsafe-change: " + reason, head_sha
     if expected_head is not None and head_sha != expected_head:
@@ -716,6 +760,8 @@ def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False,
     elif len(files) >= COMPARE_FILE_LIMIT:
         problems.append("the compare API reached its %d-file limit" % COMPARE_FILE_LIMIT)
     problems += evaluate(files, policy, lambda path, side: gh.content(path, shas[side]))
+    if hold_removed_by_other(gh, pr, policy):
+        problems.append("the `%s` label was removed without an approver's `unlabeled` event" % HELD_LABEL)
     code, problems, summary = verdict(problems, files, reason)
     return code, problems, summary, head_sha
 
@@ -790,8 +836,10 @@ def recheck_main() -> int:
 
 
 def check_one() -> int:
-    """Judge PR_NUMBER at PR_HEAD_SHA and hold it on problems or errors, but not
-    when the PR head has already moved past PR_HEAD_SHA (which still exits 1)."""
+    """Judge PR_NUMBER at PR_HEAD_SHA and hold it unless it passed, is not
+    applicable, or an approver just lifted `hold` on its current head
+    (temporary until another PR event or recheck). A PR head already moved past
+    PR_HEAD_SHA exits 1 without holding."""
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     pr = int(os.environ["PR_NUMBER"])
     policy = load_policy()
@@ -801,6 +849,15 @@ def check_one() -> int:
         if not expected_head:
             raise ValueError("PR_HEAD_SHA is empty")
         code, problems, summary, _ = check_pr(gh, pr, policy, expected_head=expected_head)
+        # Only an `unlabeled` run for `hold` on the PR's current head leaves an
+        # approver's lift in place; any other PR event, unrelated removal,
+        # stale-head re-run, or recheck sweep restores `hold`.
+        lifted = (
+            bool(code)
+            and os.environ.get("EVENT_LABEL") == HELD_LABEL
+            and gh.api("/pulls/%d" % pr)["head"]["sha"] == expected_head
+            and approver_removed(gh.issue_events(pr), HELD_LABEL, policy)
+        )
     except HeadMoved as e:
         print("unsafe-change: %s" % e)
         return 1
@@ -810,7 +867,7 @@ def check_one() -> int:
     print(summary)
     for p in problems:
         print("  - " + p)
-    if code:
+    if code and not lifted:
         gh.hold(pr, "\n".join([summary] + ["- " + p for p in problems]), owners)
     return code
 

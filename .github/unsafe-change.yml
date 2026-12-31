@@ -1,10 +1,10 @@
 # unsafe-change: denylist for PRs that close an issue only the factory's
 # automated screening vetted (label archon:auto-approved without the owner's
 # archon:approved; see interstellarai.net ops/cron/README.md "Trust model"),
-# and for factory PRs (factory_branch_prefix or factory_accounts) that link
-# none while one is open.
+# and for every factory PR (factory_branch_prefix or factory_accounts).
 #
-# Such a PR FAILS only if it does one of the things below; everything else
+# Such a PR FAILS if it does one of the things below, or if it lost its `hold`
+# label without one of the `approvers` removing it; everything else
 # (app code, tests, fixtures, docs, templates, CSS, ordinary migrations in the
 # app's own schema) passes. The rules are the same for every issue type.
 # Read from the base branch by .github/unsafe-change/check.py
@@ -18,12 +18,13 @@ approved_label: archon:approved
 # Accounts whose archon:approved counts. The label is honoured only when the
 # last `labeled` event that added it was by one of these (GitHub cannot
 # restrict who applies a label). Absent or empty: anyone's counts.
+# Removing screened_label, or `hold` on a PR the check judges, likewise only
+# counts when one of these did it (absent or empty: no removal counts).
 approvers: [alexsiri7]
 
 # PRs from branches with this prefix, or opened by an account in
 # factory_accounts, are factory PRs. Their body text cannot vouch for them:
-# one that links no screened-only issue while any is open is judged as if it
-# closed them.
+# every one is judged, even one for an owner-approved issue.
 factory_branch_prefix: "archon/"
 # Accounts whose PRs are factory PRs whatever their branch (SEC-10).
 factory_accounts: ["alex-siri-ltd-factory[bot]"]
