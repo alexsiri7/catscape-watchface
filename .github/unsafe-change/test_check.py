@@ -535,7 +535,27 @@ class Screened(unittest.TestCase):
         ], POLICY), [1, 4])
 
     def test_closing_keywords(self):
-        self.assertEqual(sorted(int(m) for m in check.CLOSING_RE.findall("Fixes #12, closes #3 and resolved #7; not #9")), [3, 7, 12])
+        self.assertEqual(check.body_closing_refs("Fixes #12, closes: #3 and resolved #7; not #9", "o/r"),
+                         ({3, 7, 12}, set()))
+        self.assertEqual(
+            check.body_closing_refs(
+                "Closes o/r#2, fixes: O/R#5, resolves https://github.com/O/R/issues/8", "o/r"),
+            ({2, 5, 8}, set()),
+        )
+        self.assertEqual(
+            check.body_closing_refs(
+                "Closes other/repo#4, fixes: Some-Org/My.Repo_2#6, "
+                "resolves https://github.com/other/three/issues/9, "
+                "closes: https://github.com/some-org/four.repo_1/issues/10#issuecomment-1", "o/r"),
+            (set(), {"other/repo#4", "some-org/my.repo_2#6", "other/three#9", "some-org/four.repo_1#10"}),
+        )
+        self.assertEqual(
+            check.body_closing_refs(
+                "See other/repo#4, refs https://github.com/other/repo/issues/4, "
+                "fixes https://github.com/other/repo/pull/4, "
+                "fixes https://example.com/other/repo/issues/4, fixes ./local/path#4", "o/r"),
+            (set(), set()),
+        )
 
     def test_globs(self):
         self.assertTrue(check.glob_match("a/b/Dockerfile.dev", "Dockerfile*"))
@@ -554,7 +574,7 @@ class FakeGitHub:
                 "changed_files": len(self.files)}
 
     def closing_issues(self, pr, body):
-        return self.linked
+        return self.linked, []
 
     def open_issues(self, label):
         return self.open_screened if label == "archon:auto-approved" else []
@@ -615,17 +635,22 @@ class Applicability(unittest.TestCase):
         judge, reason = applicability(False, open_screened=[4])
         self.assertFalse(judge)
         self.assertEqual(reason, "not applicable (the PR closes no issue that only automated screening vetted)")
-        self.assertEqual(applicability(False, linked=[4, 5]), (True, "closes #4, #5"))
+        self.assertEqual(applicability(False, linked=["#4", "#5"]), (True, "closes #4, #5"))
         self.assertFalse(check.needs_open_screened(False, [], False))
 
     def test_a_linked_screened_issue_names_the_link_not_the_open_ones(self):
-        self.assertFalse(check.needs_open_screened(True, [4], False))
-        self.assertEqual(applicability(True, linked=[4], open_screened=[8]), (True, "closes #4"))
+        self.assertFalse(check.needs_open_screened(True, ["#4"], False))
+        self.assertEqual(applicability(True, linked=["#4"], open_screened=[8]), (True, "closes #4"))
 
     def test_a_forced_pr_is_judged_without_reading_open_issues(self):
         self.assertFalse(check.needs_open_screened(True, [], True))
         self.assertEqual(applicability(False, force=True), (True, "closes (none; forced)"))
         self.assertEqual(applicability(True, open_screened=[4], force=True), (True, "closes (none; forced)"))
+
+    def test_unverified_closing_references_are_judged(self):
+        self.assertEqual(applicability(False, linked=["other/repo#4"]), (True, "closes other/repo#4"))
+        self.assertEqual(applicability(False, linked=["#4", "more than 20 issues"]), (True, "closes #4, more than 20 issues"))
+        self.assertFalse(check.needs_open_screened(True, ["other/repo#4"], False))
 
 
 class Verdict(unittest.TestCase):
@@ -711,10 +736,132 @@ class CheckPr(unittest.TestCase):
     def test_closing_issues_joins_graphql_links_and_body_references(self):
         issues = {4: {"number": 4, "labels": [{"name": "archon:auto-approved"}]},
                   7: {"number": 7, "labels": [{"name": "archon:auto-approved"}, {"name": "archon:approved"}]}}
-        gql = {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"nodes": [{"number": 7}]}}}}}
+        gql = {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [{"number": 7, "repository": {"nameWithOwner": "O/R"}}],
+        }}}}}
         gh = check.GitHub("o/r", "t")
-        gh.api = lambda url, data=None: gql if url.endswith("/graphql") else issues[int(url.rsplit("/", 1)[1])]
-        self.assertEqual(gh.closing_issues(1, "Fixes #7. Closes #4"), [SCREENED_4, APPROVED_7])
+        queries = []
+
+        def api(url, data=None):
+            if url.endswith("/graphql"):
+                queries.append(check.json.loads(data)["query"])
+                return gql
+            return issues[int(url.rsplit("/", 1)[1])]
+
+        gh.api = api
+        self.assertEqual(gh.closing_issues(1, "Fixes #7, resolves O/R#7. Closes #4"), ([SCREENED_4, APPROVED_7], []))
+        self.assertIn("repository{nameWithOwner}", queries[0])
+        self.assertIn("pageInfo{hasNextPage}", queries[0])
+
+    def test_cross_repo_and_unreadable_closing_links_are_not_looked_up_locally(self):
+        gql = {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+            "pageInfo": {"hasNextPage": False},
+            "nodes": [
+                {"number": 7, "repository": {"nameWithOwner": "o/r"}},
+                {"number": 4, "repository": {"nameWithOwner": "Other/Repo"}},
+                None,
+            ],
+        }}}}}
+        fetched = []
+        gh = check.GitHub("o/r", "t")
+
+        def api(url, data=None):
+            if url.endswith("/graphql"):
+                return gql
+            fetched.append(url)
+            if url == "/issues/7":
+                return {"number": 7, "labels": [{"name": "archon:auto-approved"}, {"name": "archon:approved"}]}
+            raise AssertionError("unexpected lookup: %s" % url)
+
+        gh.api = api
+        self.assertEqual(gh.closing_issues(1, "Closes other/repo#4"),
+                         ([APPROVED_7], ["an unreadable issue", "other/repo#4"]))
+        self.assertEqual(fetched, ["/issues/7"])
+
+        null_gh = check.GitHub("o/r", "t")
+        null_gh.api = lambda url, data=None: {
+            "data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                "pageInfo": {"hasNextPage": False}, "nodes": [None],
+            }}}},
+        }
+        self.assertEqual(null_gh.closing_issues(1, ""), ([], ["an unreadable issue"]))
+
+        err_gh = check.GitHub("o/r", "t")
+        err_gh.api = lambda url, data=None: {
+            "data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                "pageInfo": {"hasNextPage": False}, "nodes": [],
+            }}}},
+            "errors": [{"type": "FORBIDDEN"}],
+        }
+        self.assertEqual(err_gh.closing_issues(1, ""), ([], ["an unreadable issue"]))
+
+        for body, nodes, files, expected_code, needle in [
+            ("Closes other/repo#4", [{"number": 4, "repository": {"nameWithOwner": "other/repo"}}], [WORKFLOW], 1, "other/repo#4"),
+            ("Closes other/repo#4", [{"number": 4, "repository": {"nameWithOwner": "other/repo"}}], [FACE], 0, "ok"),
+            ("Closes other/private#4", [], [WORKFLOW], 1, "other/private#4"),
+        ]:
+            pr_gh = check.GitHub("o/r", "t")
+            pr_gql = {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                "pageInfo": {"hasNextPage": False},
+                "nodes": nodes,
+            }}}}}
+
+            def pr_api(url, data=None, pr_gql=pr_gql, body=body, files=files):
+                if url == "/pulls/1":
+                    return {"body": body, "user": {"login": "alexsiri7"},
+                            "head": {"ref": "fix-typo", "sha": "h"}, "base": {"sha": "b"}, "changed_files": len(files)}
+                if url.endswith("/graphql"):
+                    return pr_gql
+                raise AssertionError("unexpected lookup: %s" % url)
+
+            pr_gh.api = pr_api
+            pr_gh.pr_files = lambda pr, files=files: files
+            code, _, summary = check.check_pr(pr_gh, 1, POLICY)
+            self.assertEqual(code, expected_code)
+            self.assertIn(needle, summary)
+
+    def test_more_than_twenty_closing_links_fail_closed_as_screened(self):
+        twenty_nodes = [{"number": n, "repository": {"nameWithOwner": "o/r"}} for n in range(1, 21)]
+
+        def make_gh(nodes, has_next_page, files):
+            gh = check.GitHub("o/r", "t")
+            gql = {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
+                "pageInfo": {"hasNextPage": has_next_page},
+                "nodes": nodes,
+            }}}}}
+
+            def api(url, data=None):
+                if url == "/pulls/1":
+                    return {"body": "", "user": {"login": "alexsiri7"},
+                            "head": {"ref": "fix-typo", "sha": "h"}, "base": {"sha": "b"}, "changed_files": len(files)}
+                if url.endswith("/graphql"):
+                    return gql
+                n = int(url.rsplit("/", 1)[1])
+                return {"number": n, "labels": []}
+
+            gh.api = api
+            gh.pr_files = lambda pr: files
+            return gh
+
+        gh_exact = make_gh(twenty_nodes, False, [WORKFLOW])
+        issues, unverified = gh_exact.closing_issues(1, "")
+        self.assertEqual(len(issues), 20)
+        self.assertEqual(unverified, [])
+        code, _, summary = check.check_pr(gh_exact, 1, POLICY)
+        self.assertEqual(code, 0)
+        self.assertIn("not applicable", summary)
+
+        gh_more = make_gh(twenty_nodes, True, [WORKFLOW])
+        _, unverified = gh_more.closing_issues(1, "")
+        self.assertEqual(unverified, ["more than 20 issues"])
+        code, _, summary = check.check_pr(gh_more, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("more than 20 issues", summary)
+
+        code, _, summary = check.check_pr(make_gh(twenty_nodes, True, [FACE]), 1, POLICY)
+        self.assertEqual(code, 0)
+        self.assertIn("ok", summary)
 
 
 def labeled(label, login, event="labeled"):
@@ -988,7 +1135,7 @@ class Hold(unittest.TestCase):
             {"body": "", "head": {"ref": "archon/task-x", "sha": "h"}, "base": {"sha": "b"}, "changed_files": len(files)}
             if url == "/pulls/1" else base_api(url, data)
         )
-        gh.closing_issues = lambda pr, body: []
+        gh.closing_issues = lambda pr, body: ([], [])
         gh.open_issues = lambda label: [SCREENED_4]
         gh.pr_files = lambda pr: files
 
