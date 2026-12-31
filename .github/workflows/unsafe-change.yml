@@ -11,8 +11,8 @@
 # base branch, so a PR cannot edit the check that judges it. The PR's code is
 # never checked out or run; the checker reads the file list, patches and
 # file contents from the API as data. The token's only write is
-# pull-requests, used to label a PR that does not pass `hold` and comment why
-# (see check.py).
+# pull-requests, used to label `hold` on a PR that fails the check or cannot
+# be evaluated, and comment why (see check.py).
 name: unsafe-change
 
 on:
@@ -47,4 +47,5 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: python3 .github/unsafe-change/check.py

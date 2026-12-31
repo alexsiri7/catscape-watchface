@@ -43,20 +43,22 @@ A verdict also depends on issue labels and on the checker and policy on the
 base branch, which change without a PR event. unsafe-change-recheck.yml
 re-judges every open PR when they do (issue events, pushes to main touching
 the check) and publishes the verdict as a commit status in the same
-`unsafe-change` context on the PR's head; pr-maintenance requires every
+`unsafe-change` context on the commit it judged; pr-maintenance requires every
 entry of that name to pass. Label changes made with a workflow's
 GITHUB_TOKEN start no workflow, so they trigger no recheck.
 
 pr-maintenance reads that check only for a PR that links an issue whose
 labels alone say screened-only: not for one whose `archon:approved` an
 account outside `approvers` added, nor for a factory PR that links none.
-So any verdict but a pass, in either mode, also labels the PR `hold`, which
-pr-maintenance skips before reading checks, and comments why, mentioning the
-approvers: pr-maintenance tells no one about a PR it skips. If the label
-cannot be added, the comment says so. Only the owner removes the label; a
-later pass does not.
+So any failing verdict or evaluation error, in either mode, also labels the
+PR `hold`, which pr-maintenance skips before reading checks, and comments why,
+mentioning the approvers: pr-maintenance tells no one about a PR it skips. If
+the label cannot be added, the comment says so. Only the owner removes the
+label; a later pass does not. When a `pull_request_target` run sees that the
+PR head has already moved past its event commit, it exits non-zero without
+adding `hold`, since the newer commit gets its own run.
 
-Usage (CI): GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo PR_NUMBER=n check.py
+Usage (CI): GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo PR_NUMBER=n PR_HEAD_SHA=sha check.py
 Recheck:    GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo check.py --recheck
             (judges every open PR and posts its commit status)
 Dry run:    check.py --dry-run [--policy FILE] PR... (uses `gh auth token`,
@@ -101,6 +103,8 @@ STATUS_CONTEXT = "unsafe-change"
 # from the environment).
 HELD_LABEL = "hold"
 API_ATTEMPTS = 3
+# GitHub's compare API returns at most 300 files on page 1 and does not paginate files.
+COMPARE_FILE_LIMIT = 300
 
 
 def load_policy(path: str = POLICY_PATH) -> dict:
@@ -442,7 +446,7 @@ def evaluate(files: list[dict], policy: dict, fetch=None) -> list[str]:
     """Problems with the PR's files (empty = pass).
 
     Each file: {filename, status, patch?, previous_filename?} as the GitHub
-    pulls/files API returns them. fetch(path, "base"|"head") returns the
+    compare API returns them. fetch(path, "base"|"head") returns the
     file's text at that side of the PR, or None if it does not exist there;
     it is called for dependency manifests, for files a pattern must scan
     whose patch the API left out, and for files read whole: those without an
@@ -601,8 +605,9 @@ class GitHub:
                 return items
             page += 1
 
-    def pr_files(self, pr: int) -> list[dict]:
-        return self.pages("/pulls/%d/files" % pr)
+    def compare_files(self, base: str, head: str) -> list[dict]:
+        """Changed files for base...head (3-dot diff; GitHub caps this at 300)."""
+        return self.api("/compare/%s...%s" % (urllib.parse.quote(base, safe=""), urllib.parse.quote(head, safe="")))["files"]
 
     def open_issues(self, label: str) -> list[dict]:
         """Open issues (not PRs) carrying `label`, as issue_labels()."""
@@ -683,9 +688,15 @@ def vetted_screened(gh: GitHub, issues: list[dict], policy: dict) -> list[int]:
     return screened(vetted(issues, events, policy), policy)
 
 
-def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[int, list[str], str]:
-    """(exit code, problems, summary line)."""
+class HeadMoved(Exception):
+    """An applicable PR's head has already moved past expected_head."""
+
+
+def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False,
+             expected_head: str | None = None) -> tuple[int, list[str], str, str]:
+    """(exit code, problems, summary line, head SHA the verdict belongs to)."""
     pull = gh.api("/pulls/%d" % pr)
+    head_sha, base_sha = pull["head"]["sha"], pull["base"]["sha"]
     factory = is_factory(pull, policy)
     local_issues, unverified = gh.closing_issues(pr, pull.get("body") or "")
     linked = ["#%d" % n for n in vetted_screened(gh, local_issues, policy)] + unverified
@@ -693,19 +704,25 @@ def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[in
                      if needs_open_screened(factory, linked, force) else [])
     judge, reason = applicability(factory, linked, open_screened, force)
     if not judge:
-        return 0, [], "unsafe-change: " + reason
-    files = gh.pr_files(pr)
-    shas = {"base": pull["base"]["sha"], "head": pull["head"]["sha"]}
+        return 0, [], "unsafe-change: " + reason, head_sha
+    if expected_head is not None and head_sha != expected_head:
+        raise HeadMoved("PR head moved from %s to %s (%s)" % (expected_head, head_sha, reason))
+    files = gh.compare_files(base_sha, head_sha)
+    shas = {"base": base_sha, "head": head_sha}
     problems = []
-    if len(files) < pull.get("changed_files", 0):
-        problems.append("the API listed %d of %d changed files" % (len(files), pull["changed_files"]))
+    expected_files = pull.get("changed_files", 0)
+    if len(files) < expected_files:
+        problems.append("the API listed %d of %d changed files" % (len(files), expected_files))
+    elif len(files) >= COMPARE_FILE_LIMIT:
+        problems.append("the compare API reached its %d-file limit" % COMPARE_FILE_LIMIT)
     problems += evaluate(files, policy, lambda path, side: gh.content(path, shas[side]))
-    return verdict(problems, files, reason)
+    code, problems, summary = verdict(problems, files, reason)
+    return code, problems, summary, head_sha
 
 
 def recheck(gh: GitHub, policy: dict, target_url: str = "") -> int:
-    """Judge every open PR, post its verdict as a commit status and hold it
-    unless it passed.
+    """Judge every open PR, post its verdict as a commit status on the judged
+    commit, and hold it unless it passed.
 
     1 if a PR could not be judged (it gets an `error` status) or its verdict
     could not be published; a held PR is a verdict, not a failure.
@@ -713,8 +730,9 @@ def recheck(gh: GitHub, policy: dict, target_url: str = "") -> int:
     failed, owners = 0, policy.get("approvers") or []
     for pr in gh.open_prs():
         n = pr["number"]
+        sha = pr["head"]["sha"]
         try:
-            code, problems, summary = check_pr(gh, n, policy)
+            code, problems, summary, sha = check_pr(gh, n, policy)
             state = "failure" if code else "success"
         except Exception as e:  # noqa: BLE001 — an unjudged PR fails closed
             failed, problems, state = 1, [repr(e)], "error"
@@ -723,7 +741,7 @@ def recheck(gh: GitHub, policy: dict, target_url: str = "") -> int:
         for p in problems:
             print("    - " + p)
         description = " ".join([summary] + problems[:1])
-        failed |= _publish("status", lambda: gh.post_status(pr["head"]["sha"], state, description, target_url))
+        failed |= _publish("status", lambda: gh.post_status(sha, state, description, target_url))
         if state != "success":
             failed |= _publish("hold label", lambda: gh.hold(n, description, owners))
     return failed
@@ -754,7 +772,7 @@ def dry_run(args: list[str]) -> int:
     gh = GitHub(repo, _gh_cli("auth", "token"))
     held = 0
     for n in args:
-        code, problems, summary = check_pr(gh, int(n), policy, force=True)
+        code, problems, summary, _ = check_pr(gh, int(n), policy, force=True)
         held += code
         print("#%s %s" % (n, "HOLD" if code else "pass"))
         for p in problems:
@@ -772,13 +790,20 @@ def recheck_main() -> int:
 
 
 def check_one() -> int:
-    """Judge PR_NUMBER and hold it unless it passed or is not applicable."""
+    """Judge PR_NUMBER at PR_HEAD_SHA and hold it on problems or errors, but not
+    when the PR head has already moved past PR_HEAD_SHA (which still exits 1)."""
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     pr = int(os.environ["PR_NUMBER"])
     policy = load_policy()
     owners = policy.get("approvers") or []
     try:
-        code, problems, summary = check_pr(gh, pr, policy)
+        expected_head = os.environ["PR_HEAD_SHA"]
+        if not expected_head:
+            raise ValueError("PR_HEAD_SHA is empty")
+        code, problems, summary, _ = check_pr(gh, pr, policy, expected_head=expected_head)
+    except HeadMoved as e:
+        print("unsafe-change: %s" % e)
+        return 1
     except Exception as e:
         gh.hold(pr, "unsafe-change: could not evaluate (%r)" % e, owners)
         raise
