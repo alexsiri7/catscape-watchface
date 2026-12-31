@@ -14,7 +14,9 @@ updates:
       interval: weekly
 
   # Hash-locked from requirements.in with `uv pip compile --generate-hashes --universal --python-version 3.12`;
-  # CI enforces --require-hashes. Uses `uv` (not `pip`) so Dependabot preserves those flags when recompiling.
+  # CI enforces --require-hashes. Uses `uv` (not `pip`) so Dependabot preserves those flags on version updates
+  # only; without a uv.lock, security updates run the `pip` updater and drop --universal/--python-version, so
+  # recompile security-update PRs with the `uv pip compile` command in README.md before merging.
   - package-ecosystem: uv
     directory: /tools/play
     schedule:
