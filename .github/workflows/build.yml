@@ -32,6 +32,13 @@ jobs:
       - name: Check the time-of-day / weather scene conditions
         run: python3 tools/render/make_scenes.py --check
 
+      - name: Check Lyra's moment timelines
+        working-directory: tools/render
+        run: node --test
+
+      - name: Check the Play scripts
+        run: python3 -m unittest discover -s tools/play
+
       - name: Build debug APK
         run: |
           source .github/scripts/retry.sh
