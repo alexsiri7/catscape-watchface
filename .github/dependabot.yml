@@ -5,3 +5,26 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  # Covers AGP (build.gradle.kts, watchface/build.gradle.kts) and the Gradle wrapper.
+  # Dependabot does not update gradle/verification-metadata.xml; regenerate it per README.md before merging bumps.
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Hash-locked from requirements.in with `uv pip compile --generate-hashes`; CI enforces --require-hashes.
+  - package-ecosystem: pip
+    directory: /tools/play
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: pip
+    directory: /tools/render
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: npm
+    directory: /tools/render
+    schedule:
+      interval: weekly
