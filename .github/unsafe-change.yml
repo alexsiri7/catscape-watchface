@@ -94,23 +94,25 @@ sensitive_path_exempt:
 #    Built into the checker.
 
 # 4. Processes, environment variables, raw sockets, network egress, dynamic
-#    code evaluation and file writes outside the checkout: regexes matched
-#    against ADDED lines of files with these extensions. A file renamed from an
-#    extension with other rules is matched whole. A file without an extension
-#    is matched whole by its `#!` line's language (an interpreter that has no
-#    rules here counts as sh). Writes inside the checkout are the renderers'
-#    job and pass: what they change shows in a PR and is judged by path.
+#    code evaluation, and file writes outside the checkout or into .git and
+#    tool config: regexes matched against ADDED lines of files with these
+#    extensions. A file renamed from a path with other rules is matched whole.
+#    A file without an extension is matched whole by its `#!` line's language
+#    (an interpreter that has no rules here counts as sh). Other writes inside
+#    the checkout are the renderers' job and pass: what they change shows in a
+#    PR and is judged by path; paths into .git and tool config are held.
 code_patterns:
   py:
     - '\bsubprocess\b'
-    - '\bos\s*\.\s*(system|popen|exec\w*|(posix_)?spawn\w*|fork\w*|startfile|environb?|getenvb?|putenv|__\w+__)\b'
-    - '\bfrom\s+os\s+import\b.*(\b(system|popen|exec\w*|(posix_)?spawn\w*|fork\w*|startfile|environb?|getenvb?|putenv)\b|\*|\(\s*$)'
+    - '\b(os\s*\.\s*|from\s+os\s+import\b.*\b)(system|popen|exec\w*|(posix_)?spawn\w*|fork\w*|startfile|environb?|getenvb?|putenv)\b'
+    - '\bos\s*\.\s*__\w+__\b'
+    - '\bfrom\s+os\s+import\s*(\*|\([^)]*$)'
     # os or sys under another name, or handed to getattr() and the like.
     - '\bimport\b[^#]*\b(os|sys)\s+as\b'
     - '=\s*(os|sys)\s*(;|#|$)'
     - '\(\s*(os|sys)\s*[,)]'
     - '\bsys\s*\.\s*modules\b'
-    - '\bfrom\s+sys\s+import\b.*(\bmodules\b|\*|\(\s*$)'
+    - '\bfrom\s+sys\s+import\b(\s*(\*|\([^)]*$)|.*\bmodules\b)'
     - '(?<![\w.])(getattr|globals)\s*\('
     - '\bcreate_subprocess_\w+'
     - '\b(import|from)\s+([\w.]+(\s+as\s+\w+)?\s*,\s*)*(socket|pty|pexpect|posix|builtins|runpy)\b'
@@ -124,13 +126,13 @@ code_patterns:
     - '(?<![\w.])compile\s*\('
     # Outside the checkout, or .git and tool config inside it.
     - '\b(expanduser|expandvars)\b|\bPath\s*\.\s*home\b'
-    - '\b(open|Path|copy\w*|move|rename|symlink|link)\s*\([^)]*[''"](/|~|(\.\./){3})'
+    - '\b(open|Path|save|os\s*\.\s*replace|copy\w*|move|rename|symlink|link)\s*\((?:(?:[^()]|\([^()]*\))*,)?\s*(?:\w+\s*=\s*)?[rRbBfFuU]{0,2}[''"](/|~|(\.\./){3})'
     - &dotpaths '[''"`/]\.(git|gitconfig|claude|ssh|config|bash\w*|profile|zsh\w*|npmrc)\b'
   js: &js
     - '\bchild_process\b'
     - '\bprocess\s*(\?\.|\.)\s*(env|binding|getBuiltinModule)\b'
     - '\b(process|globalThis)\s*(\?\.)?\s*\['
-    - '=\s*process\s*(;|,|//|$)'
+    - '=\s*((globalThis|global)\s*(\?\.|\.)\s*)?process\s*(;|,|//|$)'
     - '[''"](node:)?process[''"]'
     - '\bimport\.meta\.env\b'
     - '\bBun\.(spawn|spawnSync|env)\b'
@@ -143,15 +145,15 @@ code_patterns:
     - '\bXMLHttpRequest\b'
     - '\bnew\s+WebSocket\b'
     - '\bsendBeacon\b'
-    # `$eval` is Playwright's; `.eval` only on the global object.
-    - '((?<![\w$.])|\b(globalThis|window|self|global)\s*\.\s*)eval\s*[(),;?]'
-    - '(?<![\w$])Function\s*\(|\bnew\s+Function\b'
+    # `$eval` is Playwright's; `.eval` only on the global object. Pure `//` comments pass.
+    - '^(?!\s*//(?!.*(?:\$\{|`|\*/))).*((?<![\w$.])|\b(globalThis|window|self|global)\s*\.\s*)eval\s*([(),;?]|//|$)'
+    - '^(?!\s*//(?!.*(?:\$\{|`|\*/))).*((?<![\w$])Function\s*\(|\bnew\s+Function\b)'
     - '\.\s*constructor\s*\('
     - '\bhomedir\b'
-    - '\b(writeFile|appendFile|createWriteStream|copyFile|cp|rename|symlink|link|open)(Sync)?\s*\([^)]*[''"`](/|~|(\.\./){3})'
+    - '\b((writeFile|appendFile|createWriteStream|copyFile|cp|rename|symlink|link|open)(Sync)?|screenshot)\s*\((?:(?:[^()]|\([^()]*\))*[,{])?\s*(?:[''"]?path[''"]?\s*:\s*)?[''"`](/|~|(\.\./){3})'
     - *dotpaths
     # require()/import() of anything but one plain string literal.
-    - '(?<![\w$.])(require|import)\s*\(\s*(?!([''"])[^''"\\]*\2\s*[,)])'
+    - '^(?!\s*//(?!.*(?:\$\{|`|\*/))).*(?<![\w$.])(?:require|import)\s*\(\s*(?!([''"])[^''"\\]*\1\s*[,)])'
   mjs: *js
   cjs: *js
   jsx: *js

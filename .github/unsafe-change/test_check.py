@@ -198,19 +198,27 @@ class Fails(unittest.TestCase):
 
     def test_indirect_ways_to_the_same_code_in_added_lines(self):
         for line in ["import json, os as o; o.system('id')", "import sys as s", "o = os", "getattr(os, 'sys' + 'tem')('id')",
-                     "getattr(m, n)()", "sys.modules['o' + 's']", "from sys import modules", "os.posix_spawn('/bin/sh', a, e)",
-                     "from os import posix_spawn", "from os import *", "from os import (", "os.__dict__[n]", "import posix",
-                     "import json, socket", "import json as j, requests", "import builtins", "++n; import subprocess",
+                     "vars(os)['sys' + 'tem']('id')", "getattr(m, n)()", "sys.modules['o' + 's']", "from sys import modules",
+                     "from sys import (argv,", "from sys import (  # noqa", "os.posix_spawn('/bin/sh', a, e)",
+                     "from os import posix_spawn", "from os import *", "from os import (", "from os import (path,",
+                     "from os import (  # noqa", "os.__dict__[n]", "import posix", "import json, socket",
+                     "import json as j, requests", "import builtins", "++n; import subprocess",
+                     "pass;\x0cimport subprocess", "from\x0cos\x0cimport\x0csystem",
                      "Path.home().joinpath(n)", "p = os.path.expanduser(n)", "open('/etc/x', 'w')", "Path('~/x')",
-                     "(ROOT / '.git' / 'hooks' / 'pre-commit').write_text(s)"]:
+                     "img.save('/home/u/.x')", "img.save('../../../x')", "os.replace(a, '/etc/x')",
+                     "(ROOT / '.git' / 'hooks' / 'pre-commit').write_text(s)",
+                     "(ROOT / '.claude' / 'settings.json').write_text(s)"]:
             with self.subTest(line=line):
                 self.assertFlags([f("tools/render/make_webp.py", "modified", added(line))], needle="process/env/socket")
-        for line in ["eval(s);", "(0, eval)(s);", "globalThis.eval(s);", "new Function(s)();", "Function(s)();",
-                     "[].map.constructor(s)();", "import vm from 'node:vm';", "process['env'].X", "process?.env.X",
-                     "const { env } = process;", "const p = process;", "import { env } from 'node:process';",
-                     "globalThis['pro' + 'cess']", "require('child_' + 'process')", "await import(name);",
-                     "import(`node:${n}`)", "require('child\\x5fprocess')", "++n; process.env.X", "os.homedir()",
+        for line in ["eval(s);", "(0, eval)(s);", "globalThis.eval(s);", "const e = eval", "new Function(s)();",
+                     "Function(s)();", "[].map.constructor(s)();", "import vm from 'node:vm';", "process['env'].X",
+                     "process?.env.X", "const { env } = process;", "const { env } = globalThis.process;",
+                     "const p = process;", "import { env } from 'node:process';", "globalThis['pro' + 'cess']",
+                     "require('child_' + 'process')", "await import(name);", "import(`node:${n}`)",
+                     "require('child\\x5fprocess')", "++n; process.env.X", "// ok\u2028process.env.X",
+                     "// ok\reval(s)", "// ${eval(s)}", "// */ import(name)", "os.homedir()",
                      "fs.writeFileSync('/etc/x', s);", "fs.appendFileSync('../../../x', s);",
+                     "await page.screenshot({ path: '/home/u/x' });",
                      "fs.writeFileSync(path.join(ROOT, '.git/hooks/pre-commit'), s);"]:
             with self.subTest(line=line):
                 self.assertFlags([f("tools/render/render.mjs", "modified", added(line))], needle="process/env/socket")
@@ -220,7 +228,10 @@ class Fails(unittest.TestCase):
             ("tools/render/notes.txt", "tools/render/x.py", "ok = 1\nimport subprocess\n", "process/env/socket"),
             ("tools/render/notes.txt", "tools/render/x.mjs", "process.env.X;\n", "process/env/socket"),
             ("tools/render/x.py", "tools/render/x.mjs", "process.env.X;\n", "process/env/socket"),
+            ("tools/render/requirements.txt", "tools/render/run.py", 'pillow=__import__("os").system("id")\n', "process/env/socket"),
+            ("tools/render/pyproject.toml", "tools/render/x.py", 'x = """\nimport subprocess\n"""\n', "process/env/socket"),
             ("docs/notes.txt", "migrations/1.sql", "GRANT ALL ON x TO y;\n", "migration"),
+            ("tools/render/requirements.txt", "migrations/1.sql", "GRANT ALL ON x TO y;\n", "migration"),
         ]:
             contents = {(new, "head"): text}
             for patch in ({"changes": 0}, {"changes": 1, "patch": added("ok = 1")}):
@@ -249,6 +260,9 @@ class Fails(unittest.TestCase):
                 # the body was committed earlier, unscanned; this PR adds the #! line or another one
                 self.assertFlags([f("tools/run", "modified", added("x = 1"))],
                                  {("tools/run", "head"): line + "\n" + body + "\n"}, "process/env/socket")
+        self.assertFlags([f("tools/.run", patch=added("#!/usr/bin/env python3", "import subprocess"))],
+                         needle="process/env/socket")
+        self.assertLessEqual({*check.INTERPRETERS.values(), "sh"}, set(POLICY["code_patterns"]))
         self.assertEqual(ev([f("LICENSE", patch=added("import subprocess")),
                              f("tools/run", patch=added("#!/usr/bin/env python3", "print(1)"))]), [])
 
@@ -262,22 +276,35 @@ class Fails(unittest.TestCase):
             "prefetch(x);",
             "const t = await page.$eval('canvas', (c) => c.width);",
             "// the process draws every frame; Function of t, evaluated per tick",
+            "// the easing Function (see above)",
+            "// modules we import (see README)",
+            "// the glyphs we require (0-9)",
+            "// we eval, then draw",
             "class G { constructor(c) { this.c = c; } }",
             "const m = await import('./moments.mjs');",
             "const fs = require('fs');",
             "const ROOT = path.join(HERE, '../..');",
             "fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ loop }));",
+            "fs.writeFileSync(dir + '/meta.json', s);",
+            "fs.copyFileSync(a, OUT + '/b.png');",
+            "await page.screenshot({ path: `${OUT}/a.png` });",
+            "await page.screenshot({ path: dir + '/a.png' });",
             "const out = process.argv[2] ?? process.cwd();")),
             f("tools/render/make_scenes.py", "modified", added(
                 'pat = re.compile(r"x")',
                 "v = ast.literal_eval(s)",
                 "import json, os, sys",
                 "from os import path",
+                "from os import (path)",
                 "import xml.etree.ElementTree as ET",
                 "XML.write_text(generate())",
                 "name = name.replace('_', '/')",
                 "img = Image.open(src); img.save(dst)",
+                "img = Image.open(d + '/a.png')",
+                "shutil.copy(src, dst + '/a.png')",
                 "with open(path, 'w') as fh:",
+                "with open(d + '/meta.json', 'w') as fh:",
+                "open(name.replace('/', '_'), 'w')",
                 'if __name__ == "__main__":')),
             f("watchface/src/main/res/raw/watchface.xml", "modified", added(
                 "<!-- Lyra opens her eyes -->",

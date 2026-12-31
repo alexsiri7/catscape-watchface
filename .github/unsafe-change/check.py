@@ -13,10 +13,11 @@ something on the denylist in .github/unsafe-change.yml:
   3. adds a NEW dependency (name or git/path/URL source) to a manifest, or
      edits package.json "scripts" / Cargo.toml [patch]/[replace]/build;
   4. adds lines that run processes, read environment variables, open raw
-     sockets, reach the network, evaluate code dynamically or write files
-     outside the checkout (code_patterns, per file extension, or per `#!`
-     interpreter for a file without one). A rename that changes which of
-     these or the SQL rules apply is judged on the whole file;
+     sockets, reach the network, evaluate code dynamically, or write files
+     outside the checkout or into .git and tool config (code_patterns, per
+     file extension, or per `#!` interpreter for a file without one). A rename
+     that changes which rules apply (manifest, code_patterns, or SQL) is
+     judged on the whole file;
   5. adds migration SQL beyond ordinary changes in the app's own schema
      (migrations.deny_sql, schema-qualified names outside app_schemas).
 
@@ -95,6 +96,8 @@ STATUS_CONTEXT = "unsafe-change"
 HELD_LABEL = "hold"
 # `#!` interpreter (without its version) -> code_patterns key.
 INTERPRETERS = {"python": "py", "node": "js", "bun": "js", "deno": "js"}
+# Line terminators recognized by Python and JS (excluding \f/\v, which are intra-line whitespace).
+_LINE_BREAK = re.compile(r"\r\n|[\r\n\u2028\u2029]")
 API_ATTEMPTS = 3
 
 
@@ -114,8 +117,9 @@ def glob_match(path: str, glob: str) -> bool:
 
 
 def _patch_added(patch: str | None) -> list[str]:
-    """Added lines. The API's patches start at `@@`: no `+++` header to skip."""
-    return [l[1:] for l in (patch or "").splitlines() if l.startswith("+")]
+    """Added lines. Git delimits patch lines by `\\n` and the API starts at `@@`."""
+    return [part for l in (patch or "").split("\n") if l.startswith("+")
+            for part in _LINE_BREAK.split(l[1:].removesuffix("\r"))]
 
 
 # ── dependencies ─────────────────────────────────────────────────────────────
@@ -358,7 +362,7 @@ def _added_lines(f: dict, path: str, status: str, get, whole: bool = False) -> t
         return [], "%s: no diff and could not read the file (%s)" % (path, e)
     if text is None:
         return [], "%s: could not read the file at the PR's head" % path
-    return text.splitlines(), None
+    return _LINE_BREAK.split(text), None
 
 
 def _extension(path: str) -> str:
@@ -413,18 +417,19 @@ def _file_problems(f: dict, rules: Rules, get) -> list[str]:
                or _sensitive_word_problem(path, paths, rules.words, rules.exempt))
     if problem:
         return [problem]
-    if any(is_manifest(p) for p in paths):
+    def judged_as(p):
+        return (is_manifest(p),
+                rules.code_patterns.get(_extension(p)) or [],
+                any(glob_match(p, g) for g in rules.migrations.get("paths", [])))
+
+    head_rules = judged_as(path)
+    is_man, patterns, is_mig = head_rules
+    if is_man:
         return _manifest_problems(f, path, status, get)
     if status == "removed":
         return []
-
-    def judged_as(p):
-        return (rules.code_patterns.get(_extension(p)) or [],
-                any(glob_match(p, g) for g in rules.migrations.get("paths", [])))
-
-    patterns, is_mig = judged_as(path)
     # A rename that changes which rules apply brings in lines they never saw.
-    whole = any(judged_as(p) != (patterns, is_mig) for p in paths[1:])
+    whole = any(judged_as(p) != head_rules for p in paths[1:])
     script = not patterns and "." not in path.rsplit("/", 1)[-1].strip(".")
     if not patterns and not is_mig and not script:
         return []
