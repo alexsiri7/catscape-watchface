@@ -382,6 +382,16 @@ class CheckPr(unittest.TestCase):
             self.assertIn("not applicable", summary)
             self.assertFalse(gh.listed_files)
 
+    def test_an_incomplete_file_list_fails_the_pr(self):
+        class Truncated(FakeGitHub):
+            def api(self, url):
+                return {**super().api(url), "changed_files": len(self.files) + 1}
+
+        code, problems, summary = check.check_pr(
+            Truncated("archon/task-x", [FACE], open_screened=[SCREENED_4]), 1, POLICY)
+        self.assertEqual((code, problems), (1, ["the API listed 1 of 2 changed files"]))
+        self.assertIn("FAILED", summary)
+
     def test_linking_an_owner_approved_issue_does_not_exempt_a_factory_pr(self):
         gh = FakeGitHub("archon/task-x", [WORKFLOW], linked=[APPROVED_7], open_screened=[SCREENED_4, APPROVED_7],
                         events={7: OWNER_THEN_FACTORY[:3]})
@@ -601,6 +611,17 @@ class Api(unittest.TestCase):
         self.assertEqual((err.code, calls), (404, 1))
         err, calls = self.call(self.http(500), self.http(503), urllib.error.URLError("down"))
         self.assertEqual((type(err), calls), (urllib.error.URLError, 3))
+
+    def test_content_is_none_only_when_the_file_does_not_exist(self):
+        gh = check.GitHub("o/r", "t")
+        gh.api = mock.Mock(side_effect=self.http(404))
+        self.assertIsNone(gh.content("a b.txt", "sha"))
+        for code in (403, 500):
+            with self.subTest(code=code):
+                gh.api = mock.Mock(side_effect=self.http(code))
+                with self.assertRaises(urllib.error.HTTPError) as raised:
+                    gh.content("a b.txt", "sha")
+                self.assertEqual(raised.exception.code, code)
 
 
 class Hold(unittest.TestCase):
