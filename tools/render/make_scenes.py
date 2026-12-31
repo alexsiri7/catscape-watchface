@@ -363,6 +363,9 @@ def check():
                           "WEATHER.HOURS.1.IS_DAY": False, "WEATHER.CONDITION": 0}):
         if name not in groups:
             errors.append(f"no Condition group {name}")
+    if any(e.startswith("no Condition group") for e in errors):
+        print("\n".join(errors[:20]))
+        raise SystemExit(1)
     resources = set()
     combos = 0
     seen = {}
