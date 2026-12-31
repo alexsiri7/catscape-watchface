@@ -160,7 +160,7 @@ Pushes to `main` (merged PRs) are unaffected.
 
 **Actions → Setup store listing** (`.github/workflows/setup-store-listing.yml`) pushes the listing text, icon,
 feature graphic and Wear OS screenshots from `fastlane/metadata/android/en-GB/` through the API (it replaces the
-existing images). Re-run it after re-rendering the art.
+existing images). Re-run it after re-rendering the art. Only the repository owner can run it, and only from `main`.
 
 Both Play workflows install `tools/play/requirements.txt` with `--require-hashes --only-binary=:all:` before fetching
 secrets. After changing a pin in `tools/play/requirements.in`, regenerate the lock from `tools/play/`:

@@ -2,27 +2,27 @@
 # factory's automated screening vetted (see .github/unsafe-change/check.py and
 # the policy .github/unsafe-change.yml). The factory's pr-maintenance merges
 # such a PR only when this check is green. Factory PRs (by branch prefix or
-# author) are judged while any such issue is open, whatever their body links;
-# anything else passes at once.
+# author) are always judged, whatever their body links; anything else passes
+# at once.
 # unsafe-change-recheck.yml re-publishes the verdict when issue labels or the
 # checker/policy on main change.
 #
 # pull_request_target on purpose: the checker and the policy come from the
 # base branch, so a PR cannot edit the check that judges it. The PR's code is
 # never checked out or run; the checker reads the file list, patches and
-# file contents from the API as data. The token's only write is
-# pull-requests, used to label `hold` on a PR that fails the check or cannot
-# be evaluated, and comment why (see check.py).
+# file contents from the API as data. The token writes only pull-requests
+# and issues (pull-requests to label a failing PR `hold` and comment why,
+# issues so a deleted `hold` label can be re-created; see check.py).
 name: unsafe-change
 
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, edited, ready_for_review]
+    types: [opened, synchronize, reopened, edited, ready_for_review, unlabeled]
 
 permissions:
   contents: read
   pull-requests: write
-  issues: read
+  issues: write
 
 concurrency:
   group: unsafe-change-${{ github.event.pull_request.number }}
@@ -48,4 +48,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Leave an approver's `hold` lift in place only when this run is an
+          # `unlabeled` event (the only one here that carries a label) for
+          # `hold` on the PR's current head; other PR events, unrelated
+          # removals, stale-head re-runs, and recheck sweeps do not.
+          EVENT_LABEL: ${{ github.event.label.name }}
         run: python3 .github/unsafe-change/check.py

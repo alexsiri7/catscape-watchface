@@ -1,16 +1,19 @@
 # unsafe-change recheck: the unsafe-change check (unsafe-change.yml) judges a
-# PR on PR events only, but its verdict also depends on issue labels and on
-# the checker/policy on main. When either changes, re-judge every open PR with
-# main's checker and publish the verdict as a commit status in the same
-# `unsafe-change` context on the PR's head; the factory's pr-maintenance merges
-# only when every `unsafe-change` entry passes. A PR that does not pass is also
-# labelled `hold`, with a comment saying why (see check.py). Runs main's code
-# only (issues and push events); never checks out or runs PR code.
+# PR on PR events only, but its verdict also depends on issue labels,
+# repository labels, and the checker/policy on main. When any of those changes,
+# re-judge every open PR with main's checker and publish the verdict as a commit
+# status in the same `unsafe-change` context on the PR's head; the factory's
+# pr-maintenance merges only when every `unsafe-change` entry passes. A PR that
+# does not pass is also labelled `hold`, with a comment saying why (see check.py).
+# Runs main's code only (issues, label and push events); never checks out or runs
+# PR code.
 name: unsafe-change-recheck
 
 on:
   issues:
     types: [opened, reopened, closed, labeled, unlabeled]
+  label:
+    types: [edited, deleted]
   push:
     branches: [main]
     paths:
@@ -22,7 +25,7 @@ on:
 permissions:
   contents: read
   pull-requests: write
-  issues: read
+  issues: write
   statuses: write
 
 concurrency:
