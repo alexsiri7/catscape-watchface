@@ -498,7 +498,67 @@ class Fails(unittest.TestCase):
             "SELECT pg_read_file('/etc/passwd');",
             "CREATE INDEX ON auth.users (email);",
         ]:
-            self.assertFlags([f("migrations/2026_x.sql", patch=added(sql))], needle="migration")
+            with self.subTest(sql=sql):
+                self.assertFlags([f("migrations/2026_x.sql", patch=added(sql))], needle="migration")
+
+    def test_sql_quoting_and_comments_cannot_hide_denied_statements(self):
+        for lines in [
+            # E'...' / e'...' backslash escapes and standard strings ending in backslash
+            [r"SELECT E'\''; GRANT ALL ON x TO y; SELECT '';"],
+            [r"SELECT e'\''; GRANT ALL ON x TO y; SELECT '';"],
+            [r"SELECT E'\\\''; GRANT ALL ON x TO y; SELECT '';"],
+            [r"SELECT E'\\'; GRANT ALL ON x TO y; SELECT '';"],
+            [r"SELECT E'\''; INSERT INTO public.users (id) VALUES (1); SELECT '';"],
+            [r"SELECT E'a'", r"'\''; GRANT ALL ON x TO y; SELECT '';"],
+            [r"SELECT E'a'", "-- keep going", r"'\''; GRANT ALL ON x TO y; SELECT '';"],
+            [r"SELECT '\'; GRANT ALL ON x TO y; SELECT '';"],
+            [r"SELECT CASE WHEN TRUE THEN 'a' ELSE'\' END; GRANT ALL ON x TO y; SELECT '';"],
+            # Dollar-quoted literals (anonymous, tagged, case-sensitive, nested, and code inside bodies)
+            ["SELECT $$'$$; GRANT ALL ON x TO y; SELECT '';"],
+            ["SELECT $tag$'$tag$; GRANT ALL ON x TO y; SELECT '';"],
+            ["SELECT $Tag$'$tag$'$Tag$; GRANT ALL ON x TO y; SELECT '';"],
+            ["SELECT $$'$$; INSERT INTO public.users (id) VALUES (1); SELECT '';"],
+            ["SELECT $$/*$$; GRANT ALL ON x TO y; SELECT $$*/$$;"],
+            ["SELECT $$--$$; GRANT ALL ON x TO y;"],
+            ['SELECT $$"$$; GRANT ALL ON x TO y; SELECT $$"$$;'],
+            ["DO $$ BEGIN GRANT ALL ON x TO y; END $$;"],
+            ["CREATE FUNCTION events.f() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN GRANT ALL ON x TO y; END $f$;"],
+            ["DO $outer$ BEGIN PERFORM $inner$'$inner$; GRANT ALL ON x TO y; PERFORM ''; END $outer$;"],
+            [r"DO $$ BEGIN PERFORM E'\''; GRANT ALL ON x TO y; PERFORM ''; END $$;"],
+            # Comments and delimited identifiers cannot desync string parsing
+            ["-- don't", "GRANT ALL ON x TO y;", "SELECT '';"],
+            ["/* don't */ GRANT ALL ON x TO y; SELECT '';"],
+            ["/* outer /* inner ' */ still ' */ GRANT ALL ON x TO y; SELECT '';"],
+            ["CREATE/*comment*/ROLE evil;"],
+            ["SELECT '/*'; GRANT ALL ON x TO y; SELECT '*/';"],
+            ["SELECT '--'; GRANT ALL ON x TO y;"],
+            ["SELECT '$$'; GRANT ALL ON x TO y; SELECT '$$';"],
+            ['SELECT 1 AS "a\'b"; GRANT ALL ON x TO y; SELECT \'\';'],
+            ['SELECT 1 AS "a/*b"; GRANT ALL ON x TO y; SELECT 1 AS "*/";'],
+            # Unclosed delimiters fail closed
+            ["/* '", "GRANT ALL ON x TO y;", "SELECT '';"],
+            ["SELECT $$'", "GRANT ALL ON x TO y;", "SELECT '';"],
+            ["SELECT 'unclosed; GRANT ALL ON x TO y;"],
+            [r"SELECT E'\'", "GRANT ALL ON x TO y;"],
+            ['SELECT "unclosed \'', "GRANT ALL ON x TO y;", "SELECT '';"],
+        ]:
+            with self.subTest(lines=lines):
+                self.assertFlags([f("migrations/2026_x.sql", patch=added(*lines))], needle="migration")
+
+    def test_denied_sql_words_in_literals_and_comments_still_pass(self):
+        sql = added(
+            "-- We never GRANT or REVOKE anything here.",
+            "/* Neither in block comments: GRANT ALL ON public.users /* nested EXECUTE */ */",
+            r"SELECT E'don\'t GRANT or EXECUTE anything', E'\\';",
+            r"SELECT E'line 1\n'",
+            r"       'don\'t REVOKE anything';",
+            "SELECT $$'$$ || 'GRANT ALL ON public.users TO anon';",
+            "CREATE FUNCTION events.f(a text) RETURNS text LANGUAGE sql AS $body$",
+            "  -- We never GRANT anything here.",
+            r"  SELECT $1 || E'don\'t GRANT anything' || 'don''t EXECUTE';",
+            "$body$;",
+        )
+        self.assertEqual(ev([f("migrations/2026_x.sql", patch=sql)]), [])
 
     def test_python_migrations_are_checked_too(self):
         self.assertFlags([f("backend/alembic/versions/abc.py", patch=added("op.execute('GRANT ALL ON x TO y')"))], needle="migration")
