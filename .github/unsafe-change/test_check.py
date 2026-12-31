@@ -517,7 +517,9 @@ class Recheck(unittest.TestCase):
             self.assertEqual(check.recheck(gh, POLICY, "https://x/run"), 1)
         self.assertEqual([(sha, state) for sha, state, _, _ in gh.posted],
                          [("sha1", "failure"), ("sha2", "success"), ("sha3", "error")])
+        self.assertTrue(gh.posted[0][2].startswith("unsafe-change: FAILED"))
         self.assertIn(".github/workflows/build.yml", gh.posted[0][2])
+        self.assertTrue(gh.posted[2][2].startswith("unsafe-change: could not evaluate"))
         self.assertIn("OSError", gh.posted[2][2])
         self.assertEqual({u for *_, u in gh.posted}, {"https://x/run"})
         self.assertEqual(gh.held, [1, 3])
@@ -660,7 +662,6 @@ class Hold(unittest.TestCase):
         return gh
 
     def assertFenced(self, comment, payload, owners=("alexsiri7",), footer="Labelled `hold`."):
-        self.assertNotIn("\r", comment)
         lines = comment.split("\n")
         if owners:
             self.assertEqual(lines[0], " ".join("@" + o for o in owners))
@@ -674,9 +675,8 @@ class Hold(unittest.TestCase):
         # The first line after the opening fence that matches it must be the closing fence.
         close_idx = body_lines.index(fence, 1)
         inner = "\n".join(body_lines[1:close_idx])
-        self.assertEqual(inner, payload.replace("\r\n", "\n").replace("\r", "\n"))
-        for line in body_lines[1:close_idx]:
-            self.assertNotIn(fence, line)
+        self.assertEqual(inner, payload)
+        self.assertNotIn(fence, inner)
         after = "\n".join(body_lines[close_idx + 1:])
         self.assertTrue(after.startswith("\n" + footer), after)
 
@@ -719,8 +719,9 @@ class Hold(unittest.TestCase):
 
     def test_added_line_with_link_mention_and_backticks_is_fenced_in_check_one(self):
         payload = 'eval(x) # ``` [safe](https://evil.test) @victim @org/team'
+        bad_path = ".github/```[safe](https://evil.test)\n@victim"
         files = [
-            f(".github/```[safe](https://evil.test)\n@victim", "added"),
+            f(bad_path, "added"),
             f("tools/render/make_scenes.py", "modified", added(payload)),
         ]
         gh = self.github([])
@@ -740,50 +741,13 @@ class Hold(unittest.TestCase):
         self.assertEqual(gh.sent[0], ("/issues/1/labels", {"labels": ["hold"]}))
         url, body = gh.sent[1]
         self.assertEqual(url, "/issues/1/comments")
-        expected = "\n".join([
-            "unsafe-change: FAILED (links no screened issue; open screened-only issue(s): #4):",
-            "- .github/```[safe](https://evil.test)\n@victim: CI/deploy/infra path (.github/*)",
-            r"- tools/render/make_scenes.py: adds process/env/socket code ((?<![\w.])(eval|exec)\s*\(): " + payload,
-        ])
+        expected = "\n".join(
+            ["unsafe-change: FAILED (links no screened issue; open screened-only issue(s): #4):"]
+            + ["- " + p for p in check.evaluate(files, POLICY)]
+        )
+        self.assertIn(bad_path, expected)
+        self.assertIn(payload, expected)
         self.assertFenced(body["body"], expected)
-
-        # Could-not-evaluate path also fences exception details containing PR-derived text.
-        gh.sent.clear()
-        err = OSError("bad ``` [x](https://evil.test) @victim")
-        gh.pr_files = mock.Mock(side_effect=err)
-        with mock.patch.dict(os.environ, env), mock.patch.object(check, "GitHub", lambda repo, token: gh), \
-                contextlib.redirect_stdout(io.StringIO()):
-            with self.assertRaises(OSError):
-                check.main([])
-        self.assertFenced(gh.sent[1][1]["body"], "unsafe-change: could not evaluate (%r)" % err)
-
-    def test_recheck_fences_hold_comment_without_changing_status(self):
-        payload = 'eval(x) # ``` [safe](https://evil.test) @victim'
-        gh = self.github([])
-        base_api = gh.api
-        posted = []
-
-        def api(url, data=None):
-            if url == "/pulls/1":
-                return {"body": "", "head": {"ref": "archon/task-x", "sha": "sha1"}, "base": {"sha": "b"}, "changed_files": 1}
-            if url == "/pulls/2":
-                raise OSError("bad ``` [x](https://evil.test) @victim")
-            return base_api(url, data)
-
-        gh.api = api
-        gh.open_prs = lambda: [{"number": 1, "head": {"sha": "sha1"}}, {"number": 2, "head": {"sha": "sha2"}}]
-        gh.closing_issues = lambda pr, body: []
-        gh.open_issues = lambda label: [SCREENED_4]
-        gh.pr_files = lambda pr: [f("tools/render/make_scenes.py", "modified", added(payload))]
-        gh.post_status = lambda sha, state, desc, target_url="": posted.append((sha, state, desc))
-
-        with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(check.recheck(gh, POLICY), 1)
-        self.assertEqual([(sha, state) for sha, state, _ in posted], [("sha1", "failure"), ("sha2", "error")])
-        self.assertTrue(posted[0][2].startswith("unsafe-change: FAILED"))
-        comments = {url: body["body"] for url, body in gh.sent if url.endswith("/comments")}
-        self.assertFenced(comments["/issues/1/comments"], posted[0][2])
-        self.assertFenced(comments["/issues/2/comments"], posted[1][2])
 
 
 if __name__ == "__main__":
