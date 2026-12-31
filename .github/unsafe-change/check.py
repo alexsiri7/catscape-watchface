@@ -31,7 +31,9 @@ contents from the API as data.
 Which issues a PR closes comes from its body, which its author writes. So a
 factory PR (from a factory_branch_prefix branch or a factory_accounts author)
 is judged while any screened-only issue is open, whatever its body links.
-Other PRs that close no screened-only issue pass at once ("not applicable").
+Cross-repo closing references and lists longer than 20 cannot be vetted
+locally, so they are treated as screened. Other PRs that close no
+screened-only issue pass at once ("not applicable").
 
 An `archon:approved` counts only when the policy's `approvers` include the
 account whose `labeled` event last added it (GitHub cannot restrict who
@@ -83,6 +85,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 POLICY_PATH = os.path.join(HERE, "..", "unsafe-change.yml")
 
 CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b", re.I)
+CLOSING_LIMIT = 20
 
 REQUIREMENTS_RE = re.compile(r"requirements[^/]*\.txt$")
 
@@ -496,24 +499,26 @@ def vetted(issues: list[dict], events_by_issue: dict[int, list[dict]], policy: d
             for i in issues]
 
 
-def needs_open_screened(factory: bool, linked_numbers: list[int], force: bool) -> bool:
+def needs_open_screened(factory: bool, linked_refs: list[int | str], force: bool) -> bool:
     """Whether applicability() reads the open screened-only issues: only for a
     factory PR that links none and is not forced."""
-    return factory and not linked_numbers and not force
+    return factory and not linked_refs and not force
 
 
-def applicability(factory: bool, linked_numbers: list[int], open_screened_numbers: list[int],
+def applicability(factory: bool, linked_refs: list[int | str], open_screened_numbers: list[int],
                   force: bool) -> tuple[bool, str]:
     """(judge the PR?, why). A PR is judged when it closes a screened-only
-    issue, or is a factory PR while one is open, or is forced."""
-    unlinked = open_screened_numbers if needs_open_screened(factory, linked_numbers, force) else []
-    if not linked_numbers and not unlinked and not force:
+    issue (or an unverified closing reference), or is a factory PR while one
+    is open, or is forced."""
+    unlinked = open_screened_numbers if needs_open_screened(factory, linked_refs, force) else []
+    if not linked_refs and not unlinked and not force:
         if factory:
             return False, "not applicable (factory PR; no open issue that only automated screening vetted)"
         return False, "not applicable (the PR closes no issue that only automated screening vetted)"
     if unlinked:
         return True, "links no screened issue; open screened-only issue(s): %s" % ", ".join("#%d" % n for n in unlinked)
-    return True, "closes %s" % (", ".join("#%d" % n for n in linked_numbers) or "(none; forced)")
+    refs = ", ".join("#%d" % r if isinstance(r, int) else r for r in linked_refs)
+    return True, "closes %s" % (refs or "(none; forced)")
 
 
 def verdict(problems: list[str], files: list[dict], reason: str) -> tuple[int, list[str], str]:
@@ -615,15 +620,40 @@ class GitHub:
     def comment(self, pr: int, body: str) -> None:
         self.api("/issues/%d/comments" % pr, json.dumps({"body": body.strip()}).encode())
 
-    def closing_issues(self, pr: int, body: str) -> list[dict]:
+    def closing_issues(self, pr: int, body: str) -> tuple[list[dict], list[str]]:
+        """(local issues as issue_labels(), unverified closing references).
+
+        Cross-repo links, unreadable nodes and lists longer than CLOSING_LIMIT
+        cannot be checked against this repo's labels, so they are returned
+        separately to be treated as screened (fail closed).
+        """
         owner, name = self.repo.split("/", 1)
         q = {"query": "query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n){pullRequest(number:$p)"
-                      "{closingIssuesReferences(first:20){nodes{number}}}}}",
+                      "{closingIssuesReferences(first:%d){pageInfo{hasNextPage} "
+                      "nodes{number repository{nameWithOwner}}}}}}" % CLOSING_LIMIT,
              "variables": {"o": owner, "n": name, "p": pr}}
         gql = self.api("https://api.github.com/graphql", json.dumps(q).encode())
-        numbers = {n["number"] for n in gql["data"]["repository"]["pullRequest"]["closingIssuesReferences"]["nodes"]}
+        refs = gql["data"]["repository"]["pullRequest"]["closingIssuesReferences"]
+        local_repo = self.repo.lower()
+        numbers: set[int] = set()
+        assumed: set[str] = set()
+        if gql.get("errors"):
+            assumed.add("an unreadable issue")
+        nodes = refs["nodes"]
+        for node in nodes:
+            if not node:
+                assumed.add("an unreadable issue")
+                continue
+            repo = (node.get("repository") or {}).get("nameWithOwner") or ""
+            if repo.lower() == local_repo:
+                numbers.add(node["number"])
+            else:
+                assumed.add("%s#%s" % (repo, node["number"]) if repo else "an unreadable issue")
+        unverified = sorted(assumed)
+        if refs["pageInfo"]["hasNextPage"] is not False or len(nodes) > CLOSING_LIMIT:
+            unverified.append("more than %d issues" % CLOSING_LIMIT)
         numbers |= {int(m) for m in CLOSING_RE.findall(body or "")}
-        return [issue_labels(self.api("/issues/%d" % n)) for n in sorted(numbers)]
+        return [issue_labels(self.api("/issues/%d" % n)) for n in sorted(numbers)], unverified
 
 
 def vetted_screened(gh: GitHub, issues: list[dict], policy: dict) -> list[int]:
@@ -636,7 +666,8 @@ def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[in
     """(exit code, problems, summary line)."""
     pull = gh.api("/pulls/%d" % pr)
     factory = is_factory(pull, policy)
-    linked = vetted_screened(gh, gh.closing_issues(pr, pull.get("body") or ""), policy)
+    local_issues, unverified = gh.closing_issues(pr, pull.get("body") or "")
+    linked: list[int | str] = vetted_screened(gh, local_issues, policy) + unverified
     open_screened = (vetted_screened(gh, gh.open_issues(policy.get("screened_label", "archon:auto-approved")), policy)
                      if needs_open_screened(factory, linked, force) else [])
     judge, reason = applicability(factory, linked, open_screened, force)
