@@ -704,7 +704,7 @@ def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False,
                      if needs_open_screened(factory, linked, force) else [])
     judge, reason = applicability(factory, linked, open_screened, force)
     if not judge:
-        return 0, [], "unsafe-change: " + reason, expected_head or head_sha
+        return 0, [], "unsafe-change: " + reason, head_sha
     if expected_head is not None and head_sha != expected_head:
         raise HeadMoved("PR head moved from %s to %s (%s)" % (expected_head, head_sha, reason))
     files = gh.compare_files(base_sha, head_sha)

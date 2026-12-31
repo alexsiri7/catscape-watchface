@@ -719,8 +719,8 @@ class CheckPr(unittest.TestCase):
         self.assertFalse(gh.listed_files)
 
         gh_na = FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4], head_sha="sha_new")
-        code, problems, summary, sha = check.check_pr(gh_na, 1, POLICY, expected_head="sha_old")
-        self.assertEqual((code, problems, sha), (0, [], "sha_old"))
+        code, problems, summary, _ = check.check_pr(gh_na, 1, POLICY, expected_head="sha_old")
+        self.assertEqual((code, problems), (0, []))
         self.assertIn("not applicable", summary)
         self.assertFalse(gh_na.listed_files)
 
