@@ -5,3 +5,29 @@ updates:
     directory: /
     schedule:
       interval: weekly
+
+  # Covers AGP (build.gradle.kts, watchface/build.gradle.kts) and the Gradle wrapper.
+  # Dependabot does not update gradle/verification-metadata.xml; regenerate it per README.md before merging bumps.
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+
+  # Hash-locked from requirements.in with `uv pip compile --generate-hashes --universal --python-version 3.12`;
+  # CI enforces --require-hashes. Uses `uv` (not `pip`) so Dependabot preserves those flags on version updates
+  # only; without a uv.lock, security updates run the `pip` updater and drop --universal/--python-version, so
+  # recompile security-update PRs with the `uv pip compile` command in README.md before merging.
+  - package-ecosystem: uv
+    directory: /tools/play
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: pip
+    directory: /tools/render
+    schedule:
+      interval: weekly
+
+  - package-ecosystem: npm
+    directory: /tools/render
+    schedule:
+      interval: weekly
