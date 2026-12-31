@@ -21,6 +21,11 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Install the Play API client (hash-locked)
+        # Before any secret is in scope. Wheels only: building an sdist would fetch unlocked build dependencies.
+        run: |
+          pip install --quiet --require-hashes --only-binary=:all: -r tools/play/requirements.txt
+
       - name: Require the Doppler token
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
@@ -39,6 +44,4 @@ jobs:
         env:
           LISTING_LANGUAGE: ${{ inputs.language }}
           PLAY_SERVICE_ACCOUNT_JSON: ${{ steps.doppler.outputs.PLAY_SERVICE_ACCOUNT_JSON }}
-        run: |
-          pip install --quiet google-api-python-client==2.201.0 google-auth==2.62.1
-          python3 tools/play/upload_listing.py
+        run: python3 tools/play/upload_listing.py
