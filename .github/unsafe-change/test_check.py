@@ -25,7 +25,7 @@ def added(*lines):
 
 
 def ev(files, contents=None):
-    """evaluate() with manifest contents {(path, side): text}."""
+    """evaluate() with file contents {(path, side): text}."""
     contents = contents or {}
     return check.evaluate(files, POLICY, lambda p, side: contents.get((p, side)))
 
@@ -216,8 +216,132 @@ class Fails(unittest.TestCase):
         ]:
             self.assertFlags([f(path, "modified", added("fn ok() {}", line))], needle="process/env/socket")
 
+    def test_indirect_code_and_outside_paths_in_added_lines(self):
+        for path, lines in {
+            "tools/render/make_webp.py": [
+                "import json, os as o; o.system('id')",
+                "import sys as s",
+                "o = os",
+                "o, n = os, 1",
+                "getattr(os, 'x')",
+                "vars(os)['s']",
+                "sys.modules['os']",
+                "from sys import modules",
+                "os.posix_spawn('/x', a, e)",
+                "from os import posix_spawn",
+                "from os import *",
+                "from os import (",
+                "from os import (path,  # x",
+                "from os import \\",
+                "os.__dict__[n]",
+                "import posix",
+                "import json, socket",
+                "import json as j, requests",
+                "Path.home()",
+                "os.path.expanduser(n)",
+                "open('/etc/x', 'w')",
+                "open(f'/home/{x}', 'w')",
+                "open(ROOT / '../../../x', 'w')",
+                "img.save('~/x')",
+                "(ROOT / '.git' / 'hooks').write_text(s)",
+                "(ROOT / '.claude/settings.local.json').write_text(s)",
+                "open('.git/config', 'a')",
+            ],
+            "tools/render/render.mjs": [
+                "eval(s);",
+                "(0, eval)(s);",
+                "globalThis.eval(s)",
+                "const e = eval;",
+                "new Function(s)()",
+                "Function(s)()",
+                "f.constructor(s)()",
+                "import vm from 'node:vm'",
+                "process['env'].X",
+                "process?.env.X",
+                "process?.['env']",
+                "const { env } = process;",
+                "const { env } = globalThis.process;",
+                "const p = process;",
+                "import { env } from 'node:process';",
+                "globalThis['process'].env",
+                "require('child_' + 'process')",
+                "require('child\\x5fprocess')",
+                "require( name )",
+                "await import(name)",
+                "import(`node:${n}`)",
+                "import(",
+                "os.homedir()",
+                "fs.writeFileSync('/etc/x', s)",
+                "save('../../../x', b)",
+                "fs.writeFileSync(path.join(ROOT, '.git/hooks/pre-commit'), s)",
+                "page.screenshot({ path: `/home/u/x` })",
+            ],
+            "app/x.kt": ['File("/etc/x").writeText(s)'],
+        }.items():
+            for line in lines:
+                with self.subTest(line=line):
+                    self.assertFlags([f(path, "modified", added("ok", line))], needle="process/env/socket")
+
+    def test_no_added_text_is_skipped_when_a_patch_is_split_into_lines(self):
+        for path, line in [
+            ("a.mjs", "++n; process.env.X"),
+            ("a.py", "pass;\x0cimport subprocess"),
+            ("a.py", "os\x0c.system('id')"),
+            ("a.py", "o = os\ro.system('id')"),
+            ("a.mjs", "const p = process\u2028p.env"),
+        ]:
+            with self.subTest(line=line):
+                self.assertFlags([f(path, "modified", added(line))], needle="process/env/socket")
+
+    def test_a_rename_to_a_path_with_other_rules_is_judged_whole(self):
+        for old, new, head, needle in [
+            ("t/n.txt", "t/x.py", "ok\nimport subprocess\n", "process/env/socket"),
+            ("t/x.py", "t/x.mjs", "process.env.X\n", "process/env/socket"),
+            ("t/requirements.txt", "t/run.py", "import subprocess\n", "process/env/socket"),
+            ("t/n.txt", "t/requirements.txt", "evil==1\n", "new dependencies"),
+            ("n.txt", "migrations/1.sql", "GRANT ALL ON x TO y;\n", "migration"),
+            ("t/n.txt", "t/x.py", None, "no such file"),
+        ]:
+            for how in ({"changes": 0}, {"changes": 1, "patch": added("ok")}):
+                with self.subTest(old=old, new=new, how=how):
+                    self.assertFlags([f(new, "renamed", previous_filename=old, **how)],
+                                     {(old, "base"): head, (new, "head"): head}, needle)
+
+    def test_a_rename_to_a_path_with_the_same_rules_is_judged_by_its_added_lines(self):
+        contents = {("t/b.mjs", "head"): "process.env.X\n",
+                    ("t/requirements.txt", "base"): "a==1\n", ("t/requirements-b.txt", "head"): "a==1\n"}
+        self.assertEqual(ev([
+            f("t/b.mjs", "renamed", changes=0, previous_filename="t/a.js"),
+            f("t/b.mjs", "renamed", added("ok"), changes=1, previous_filename="t/a.js"),
+            f("t/requirements-b.txt", "renamed", changes=0, previous_filename="t/requirements.txt"),
+        ], contents), [])
+
+    def test_a_script_without_an_extension_is_held(self):
+        for file, contents in [
+            (f("t/run", patch=added("#!/usr/bin/env python3", "x")), {}),
+            (f("t/.run", patch=added("#!/bin/sh")), {}),
+            (f("t/run", "modified", added("id")), {("t/run", "head"): "#!/bin/sh\nid\n"}),
+            (f("t/run", "renamed", changes=0, previous_filename="t/n.txt"), {("t/run", "head"): "#!/bin/sh\nid\n"}),
+        ]:
+            with self.subTest(file=file):
+                self.assertFlags([file], contents, "process/env/socket")
+        self.assertEqual(ev([f("LICENSE", patch=added("import subprocess"))]), [])
+        self.assertEqual(ev([f("LICENSE", "modified", added("x"))], {("LICENSE", "head"): "text\nx\n"}), [])
+
     def test_harmless_lookalikes_pass(self):
         self.assertEqual(ev([f("tools/render/render.mjs", "modified", added(
+            "const t = await page.$eval('canvas', (c) => c.width);",
+            "class G { constructor(c) { this.c = c; } }",
+            "const m = await import('./moments.mjs');",
+            "const fs = require('fs');",
+            "import { ROOT } from '../render/layout.mjs';",
+            "const ROOT = path.join(HERE, '../..');",
+            "fs.writeFileSync(path.join(dir, 'meta.json'), s);",
+            "fs.writeFileSync(dir + '/meta.json', s);",
+            "const out = process.argv[2] ?? process.cwd();",
+            "if (c === '~') x();",
+            "// modules we import from the game",
+            "const x = 'https://github.com/a/b.git';",
             "const env = { fog: 0x0b1030 };",
             "function process(dt) { return dt; }",
             "const ctx = new (window.AudioContext || window.webkitAudioContext)();",
@@ -225,6 +349,16 @@ class Fails(unittest.TestCase):
             "const r = await page.evaluate(() => 1);",
             "prefetch(x);")),
             f("tools/render/make_scenes.py", "modified", added(
+                "import json, os, sys",
+                "from os import path",
+                "from os import (path)",
+                "import xml.etree.ElementTree as ET",
+                "XML.write_text(generate())",
+                "name = name.replace('_', '/')",
+                "img.save(os.path.join(ROOT, 'a.png'))",
+                "img = Image.open(d + '/a.png')",
+                "if 'x' == os.name:",
+                "open(ROOT / '.gitignore')",
                 'pat = re.compile(r"x")',
                 "v = ast.literal_eval(s)",
                 'if __name__ == "__main__":')),
