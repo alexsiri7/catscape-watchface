@@ -32,6 +32,13 @@ jobs:
       - name: Check the time-of-day / weather scene conditions
         run: python3 tools/render/make_scenes.py --check
 
+      - name: Check Lyra's moment timelines
+        working-directory: tools/render
+        run: node --test
+
+      - name: Check the Play scripts
+        run: python3 -m unittest discover -s tools/play
+
       - name: Build debug APK
         run: |
           source .github/scripts/retry.sh
@@ -42,10 +49,16 @@ jobs:
           source .github/scripts/check-manifest-privacy.sh
           check_manifest_privacy APK watchface/build/outputs/apk/debug/watchface-debug.apk
 
-      - name: Build WFF validator and memory footprint tools (google/watchface HEAD)
+      - name: Build WFF validator and memory footprint tools (google/watchface, pinned)
+        env:
+          # Keep in step with WATCHFACE_TOOLS_SHA in release.yml.
+          WATCHFACE_TOOLS_SHA: d1cdafa953c95d5554fc54df4bc3948befbefc4d
         run: |
           source .github/scripts/retry.sh
-          git clone --depth 1 https://github.com/google/watchface.git "$RUNNER_TEMP/watchface"
+          git init -q "$RUNNER_TEMP/watchface"
+          git -C "$RUNNER_TEMP/watchface" remote add origin https://github.com/google/watchface.git
+          retry git -C "$RUNNER_TEMP/watchface" fetch -q --depth 1 origin "$WATCHFACE_TOOLS_SHA"
+          git -C "$RUNNER_TEMP/watchface" -c advice.detachedHead=false checkout -q FETCH_HEAD
           (cd "$RUNNER_TEMP/watchface/third_party/wff" && retry ./gradlew --no-daemon -q :specification:validator:executable-jar)
           (cd "$RUNNER_TEMP/watchface/play-validations" && retry ./gradlew --no-daemon -q :memory-footprint:executable-jar)
 

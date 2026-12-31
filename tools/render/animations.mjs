@@ -58,7 +58,7 @@ const addScenes = (page) => page.evaluate(({ HOME, LYRA_BOX, idles }) => {
     mew: () => { const d = G.dctx; d.setTransform(1, 0, 0, 1, L.OFF, L.OFF); G.flushText(); d.setTransform(1, 0, 0, 1, 0, 0); },
     // The bubble over Lyra's head, drawn as the game draws it at its own scale TS.
     thought: ({ text, t, dur }) => {
-      const TS = 2.5, head = 246, top = 324, dy = 18;
+      const TS = 2.5, head = (HOME.x + 13) * S_SCENE, top = (HOME.y - 1) * S_SCENE, dy = 18;
       G.state = 'play'; G.S = TS;
       const p = G.newPlayer(); p.x = head / TS - 10; p.y = (top - dy) / TS + 3 + 3; G.player = p;
       G.thoughts = [{ text, t, dur }];
