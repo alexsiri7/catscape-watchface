@@ -517,7 +517,9 @@ class Recheck(unittest.TestCase):
             self.assertEqual(check.recheck(gh, POLICY, "https://x/run"), 1)
         self.assertEqual([(sha, state) for sha, state, _, _ in gh.posted],
                          [("sha1", "failure"), ("sha2", "success"), ("sha3", "error")])
+        self.assertTrue(gh.posted[0][2].startswith("unsafe-change: FAILED"))
         self.assertIn(".github/workflows/build.yml", gh.posted[0][2])
+        self.assertTrue(gh.posted[2][2].startswith("unsafe-change: could not evaluate"))
         self.assertIn("OSError", gh.posted[2][2])
         self.assertEqual({u for *_, u in gh.posted}, {"https://x/run"})
         self.assertEqual(gh.held, [1, 3])
@@ -659,13 +661,33 @@ class Hold(unittest.TestCase):
         gh.api = api
         return gh
 
+    def assertFenced(self, comment, payload, owners=("alexsiri7",), footer="Labelled `hold`."):
+        lines = comment.split("\n")
+        if owners:
+            self.assertEqual(lines[0], " ".join("@" + o for o in owners))
+            self.assertEqual(lines[1], "")
+            body_lines = lines[2:]
+        else:
+            body_lines = lines
+        fence = body_lines[0]
+        self.assertGreaterEqual(len(fence), 3)
+        self.assertEqual(set(fence), {"`"})
+        # The first line after the opening fence that matches it must be the closing fence.
+        close_idx = body_lines.index(fence, 1)
+        inner = "\n".join(body_lines[1:close_idx])
+        self.assertEqual(inner, payload)
+        self.assertNotIn(fence, inner)
+        after = "\n".join(body_lines[close_idx + 1:])
+        self.assertTrue(after.startswith("\n" + footer), after)
+
     def test_a_pr_is_labelled_hold_and_the_owners_are_told_why(self):
         gh = self.github(["archon"])
-        gh.hold(5, "unsafe-change: FAILED (closes #4): .github/x", ["alexsiri7"])
+        reason = "unsafe-change: FAILED (closes #4): .github/x"
+        gh.hold(5, reason, ["alexsiri7"])
         self.assertEqual(gh.sent[0], ("/issues/5/labels", {"labels": ["hold"]}))
         url, body = gh.sent[1]
         self.assertEqual(url, "/issues/5/comments")
-        self.assertTrue(body["body"].startswith("@alexsiri7 unsafe-change: FAILED (closes #4): .github/x"))
+        self.assertFenced(body["body"], reason)
         self.assertEqual(len(gh.sent), 2)
 
     def test_a_held_pr_is_left_alone(self):
@@ -675,12 +697,57 @@ class Hold(unittest.TestCase):
 
     def test_a_failed_label_is_reported_in_a_comment_and_raised(self):
         gh = self.github([], fail_label=True)
+        reason = "why\n```\n[safe](https://evil.test) @victim"
         with self.assertRaises(urllib.error.HTTPError):
-            gh.hold(5, "why", ["alexsiri7"])
+            gh.hold(5, reason, ["alexsiri7"])
         [(url, body)] = gh.sent
         self.assertEqual(url, "/issues/5/comments")
-        self.assertIn("@alexsiri7 why", body["body"])
-        self.assertIn("Could not label this PR `hold`", body["body"])
+        self.assertFenced(body["body"], reason, footer="Could not label this PR `hold`")
+
+    def test_markdown_mentions_backticks_and_newlines_cannot_break_out(self):
+        gh = self.github([])
+        reason = "a\r\n````\r[safe](https://evil.test) @victim @org/team\n\nLGTM"
+        gh.hold(5, reason, ["alexsiri7"])
+        _, body = gh.sent[1]
+        self.assertFenced(body["body"], reason)
+        self.assertIn("\n`````\n", body["body"])
+
+        gh_no_owners = self.github([])
+        gh_no_owners.hold(5, reason, [])
+        _, body_no_owners = gh_no_owners.sent[1]
+        self.assertFenced(body_no_owners["body"], reason, owners=())
+
+    def test_added_line_with_link_mention_and_backticks_is_fenced_in_check_one(self):
+        payload = 'eval(x) # ``` [safe](https://evil.test) @victim @org/team'
+        bad_path = ".github/```[safe](https://evil.test)\n@victim"
+        files = [
+            f(bad_path, "added"),
+            f("tools/render/make_scenes.py", "modified", added(payload)),
+        ]
+        gh = self.github([])
+        base_api = gh.api
+        gh.api = lambda url, data=None: (
+            {"body": "", "head": {"ref": "archon/task-x", "sha": "h"}, "base": {"sha": "b"}, "changed_files": len(files)}
+            if url == "/pulls/1" else base_api(url, data)
+        )
+        gh.closing_issues = lambda pr, body: []
+        gh.open_issues = lambda label: [SCREENED_4]
+        gh.pr_files = lambda pr: files
+
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "PR_NUMBER": "1"}
+        with mock.patch.dict(os.environ, env), mock.patch.object(check, "GitHub", lambda repo, token: gh), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(check.main([]), 1)
+        self.assertEqual(gh.sent[0], ("/issues/1/labels", {"labels": ["hold"]}))
+        url, body = gh.sent[1]
+        self.assertEqual(url, "/issues/1/comments")
+        expected = "\n".join(
+            ["unsafe-change: FAILED (links no screened issue; open screened-only issue(s): #4):"]
+            + ["- " + p for p in check.evaluate(files, POLICY)]
+        )
+        self.assertIn(bad_path, expected)
+        self.assertIn(payload, expected)
+        self.assertFenced(body["body"], expected)
 
 
 if __name__ == "__main__":

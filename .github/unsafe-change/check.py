@@ -500,6 +500,13 @@ def issue_labels(issue: dict) -> dict:
     return {"number": issue["number"], "labels": [l["name"] for l in issue.get("labels", [])]}
 
 
+def _code_block(text: str) -> str:
+    """Wrap text in a backtick-fenced code block that text cannot break out of."""
+    longest = max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return "%s\n%s\n%s" % (fence, text, fence)
+
+
 class GitHub:
     def __init__(self, repo: str, token: str):
         self.repo, self.token = repo, token
@@ -563,15 +570,16 @@ class GitHub:
         if it already carries the label. If the label cannot be added, the
         comment says so and the error is raised."""
         mention = " ".join("@" + o for o in owners)
+        block = _code_block(reason)
         try:
             if any(l["name"] == HELD_LABEL for l in self.pages("/issues/%d/labels" % pr)):
                 return
             self.api("/issues/%d/labels" % pr, json.dumps({"labels": [HELD_LABEL]}).encode())
         except Exception as e:
-            self.comment(pr, "%s %s\n\nCould not label this PR `%s` (%s), so pr-maintenance may merge it: "
-                             "add the label by hand." % (mention, reason, HELD_LABEL, e))
+            self.comment(pr, "%s\n\n%s\n\nCould not label this PR `%s` (%s), so pr-maintenance may merge it: "
+                             "add the label by hand." % (mention, block, HELD_LABEL, e))
             raise
-        self.comment(pr, "%s %s\n\nLabelled `%s`." % (mention, reason, HELD_LABEL))
+        self.comment(pr, "%s\n\n%s\n\nLabelled `%s`." % (mention, block, HELD_LABEL))
 
     def comment(self, pr: int, body: str) -> None:
         self.api("/issues/%d/comments" % pr, json.dumps({"body": body.strip()}).encode())
