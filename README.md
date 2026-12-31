@@ -147,8 +147,8 @@ so unverified third-party build code never shares a runner with secrets:
    Doppler, runs the preflight (`tools/play/preflight.py`, which checks the API accepts edits for the app and that
    the track exists, and says plainly when the app is missing or the service account has no access), and uploads the
    AAB to Play on the `wear:internal` track, rolling it out to internal testers (`completed`; other tracks get a
-   **draft**, and the repository variable `PLAY_RELEASE_STATUS` — `completed`, `draft`, `halted` or `inProgress` —
-   overrides both) (Wear OS form-factor tracks: the app has the Wear OS form factor).
+   **draft**, and the repository variable `PLAY_RELEASE_STATUS` — `completed` or `draft` — overrides both)
+   (Wear OS form-factor tracks: the app has the Wear OS form factor).
 
 Manual runs upload by default; untick "Upload to Google Play" to only build the signed AAB, and pick the "Play track"
 (`wear:internal`, `wear:beta` or `wear:production`). Tag pushes upload unless the repository
