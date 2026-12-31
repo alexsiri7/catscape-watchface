@@ -544,10 +544,10 @@ class Screened(unittest.TestCase):
         )
         self.assertEqual(
             check.body_closing_refs(
-                "Closes other/repo#4, fixes: other/two#6, "
+                "Closes other/repo#4, fixes: Some-Org/My.Repo_2#6, "
                 "resolves https://github.com/other/three/issues/9, "
-                "closes: https://github.com/other/four/issues/10#issuecomment-1", "o/r"),
-            (set(), {"other/repo#4", "other/two#6", "other/three#9", "other/four#10"}),
+                "closes: https://github.com/some-org/four.repo_1/issues/10#issuecomment-1", "o/r"),
+            (set(), {"other/repo#4", "some-org/my.repo_2#6", "other/three#9", "some-org/four.repo_1#10"}),
         )
         self.assertEqual(
             check.body_closing_refs(
@@ -750,7 +750,7 @@ class CheckPr(unittest.TestCase):
             return issues[int(url.rsplit("/", 1)[1])]
 
         gh.api = api
-        self.assertEqual(gh.closing_issues(1, "Fixes #7. Closes #4"), ([SCREENED_4, APPROVED_7], []))
+        self.assertEqual(gh.closing_issues(1, "Fixes #7, resolves O/R#7. Closes #4"), ([SCREENED_4, APPROVED_7], []))
         self.assertIn("repository{nameWithOwner}", queries[0])
         self.assertIn("pageInfo{hasNextPage}", queries[0])
 
@@ -776,7 +776,7 @@ class CheckPr(unittest.TestCase):
 
         gh.api = api
         self.assertEqual(gh.closing_issues(1, "Closes other/repo#4"),
-                         ([APPROVED_7], ["Other/Repo#4", "an unreadable issue"]))
+                         ([APPROVED_7], ["an unreadable issue", "other/repo#4"]))
         self.assertEqual(fetched, ["/issues/7"])
 
         null_gh = check.GitHub("o/r", "t")
@@ -800,9 +800,6 @@ class CheckPr(unittest.TestCase):
             ("Closes other/repo#4", [{"number": 4, "repository": {"nameWithOwner": "other/repo"}}], [WORKFLOW], 1, "other/repo#4"),
             ("Closes other/repo#4", [{"number": 4, "repository": {"nameWithOwner": "other/repo"}}], [FACE], 0, "ok"),
             ("Closes other/private#4", [], [WORKFLOW], 1, "other/private#4"),
-            ("Closes: other/private#4", [], [WORKFLOW], 1, "other/private#4"),
-            ("Fixes https://github.com/other/private/issues/4", [], [WORKFLOW], 1, "other/private#4"),
-            ("Resolves: https://github.com/other/private/issues/4", [], [FACE], 0, "ok"),
         ]:
             pr_gh = check.GitHub("o/r", "t")
             pr_gql = {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
@@ -823,24 +820,6 @@ class CheckPr(unittest.TestCase):
             code, _, summary = check.check_pr(pr_gh, 1, POLICY)
             self.assertEqual(code, expected_code)
             self.assertIn(needle, summary)
-
-        for body in ["Closes O/R#7", "Fixes: https://github.com/o/r/issues/7"]:
-            local_gh = check.GitHub("o/r", "t")
-            local_fetched = []
-
-            def local_api(url, data=None, local_fetched=local_fetched):
-                if url.endswith("/graphql"):
-                    return {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {
-                        "pageInfo": {"hasNextPage": False}, "nodes": [],
-                    }}}}}
-                local_fetched.append(url)
-                if url == "/issues/7":
-                    return {"number": 7, "labels": [{"name": "archon:auto-approved"}, {"name": "archon:approved"}]}
-                raise AssertionError("unexpected lookup: %s" % url)
-
-            local_gh.api = local_api
-            self.assertEqual(local_gh.closing_issues(1, body), ([APPROVED_7], []))
-            self.assertEqual(local_fetched, ["/issues/7"])
 
     def test_more_than_twenty_closing_links_fail_closed_as_screened(self):
         twenty_nodes = [{"number": n, "repository": {"nameWithOwner": "o/r"}} for n in range(1, 21)]

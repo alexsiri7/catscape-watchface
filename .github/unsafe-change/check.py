@@ -505,20 +505,19 @@ def vetted(issues: list[dict], events_by_issue: dict[int, list[dict]], policy: d
 
 
 def body_closing_refs(body: str, repo: str) -> tuple[set[int], set[str]]:
-    """(local issue numbers, cross-repo 'owner/repo#n' references) named by
-    closing keywords in `body`."""
+    """(local issue numbers, lowercased cross-repo 'owner/repo#n' references)
+    named by closing keywords in `body`."""
     local_repo = repo.lower()
     numbers: set[int] = set()
-    cross: dict[str, str] = {}
+    cross: set[str] = set()
     for url_repo, slug_repo, num in CLOSING_RE.findall(body or ""):
-        ref_repo = url_repo or slug_repo
+        ref_repo = (url_repo or slug_repo).lower()
         n = int(num)
-        if not ref_repo or ref_repo.lower() == local_repo:
+        if not ref_repo or ref_repo == local_repo:
             numbers.add(n)
         else:
-            ref = "%s#%d" % (ref_repo, n)
-            cross.setdefault(ref.lower(), ref)
-    return numbers, set(cross.values())
+            cross.add("%s#%d" % (ref_repo, n))
+    return numbers, cross
 
 
 def needs_open_screened(factory: bool, linked_refs: list[str], force: bool) -> bool:
@@ -658,24 +657,21 @@ class GitHub:
         refs = gql["data"]["repository"]["pullRequest"]["closingIssuesReferences"]
         local_repo = self.repo.lower()
         numbers: set[int] = set()
-        assumed: dict[str, str] = {}
+        assumed: set[str] = set()
         if gql.get("errors"):
-            assumed["an unreadable issue"] = "an unreadable issue"
+            assumed.add("an unreadable issue")
         for node in refs["nodes"]:
             if not node:
-                assumed["an unreadable issue"] = "an unreadable issue"
+                assumed.add("an unreadable issue")
                 continue
-            repo = node["repository"]["nameWithOwner"]
-            if repo.lower() == local_repo:
+            repo = node["repository"]["nameWithOwner"].lower()
+            if repo == local_repo:
                 numbers.add(node["number"])
             else:
-                ref = "%s#%d" % (repo, node["number"])
-                assumed.setdefault(ref.lower(), ref)
+                assumed.add("%s#%d" % (repo, node["number"]))
         body_numbers, body_cross = body_closing_refs(body, self.repo)
         numbers |= body_numbers
-        for ref in body_cross:
-            assumed.setdefault(ref.lower(), ref)
-        unverified = sorted(assumed.values())
+        unverified = sorted(assumed | body_cross)
         if refs["pageInfo"]["hasNextPage"]:
             unverified.append("more than %d issues" % CLOSING_LIMIT)
         return [issue_labels(self.api("/issues/%d" % n)) for n in sorted(numbers)], unverified
