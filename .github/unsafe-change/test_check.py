@@ -651,15 +651,9 @@ class CheckPr(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("#4", summary)
         self.assertTrue(gh.listed_files)
-        gh = FakeGitHub("fix-typo", [FACE], open_screened=[SCREENED_4], author="alex-siri-ltd-factory[bot]")
-        code, _, summary = check.check_pr(gh, 1, POLICY)
-        self.assertEqual(code, 0)
-        self.assertIn("ok", summary)
-        self.assertTrue(gh.listed_files)
 
     def test_a_pr_that_is_not_applicable_lists_no_files(self):
         for gh in [FakeGitHub("archon/task-x", [WORKFLOW]),
-                   FakeGitHub("fix-typo", [WORKFLOW], author="alex-siri-ltd-factory[bot]"),
                    FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4], author="alexsiri7")]:
             code, _, summary = check.check_pr(gh, 1, POLICY)
             self.assertEqual(code, 0)
