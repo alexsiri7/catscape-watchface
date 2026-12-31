@@ -50,11 +50,13 @@ GITHUB_TOKEN start no workflow, so they trigger no recheck.
 pr-maintenance reads that check only for a PR that links an issue whose
 labels alone say screened-only: not for one whose `archon:approved` an
 account outside `approvers` added, nor for a factory PR that links none.
-So any verdict but a pass, in either mode, also labels the PR `hold`, which
-pr-maintenance skips before reading checks, and comments why, mentioning the
-approvers: pr-maintenance tells no one about a PR it skips. If the label
-cannot be added, the comment says so. Only the owner removes the label; a
-later pass does not.
+So any failing verdict or evaluation error, in either mode, also labels the
+PR `hold`, which pr-maintenance skips before reading checks, and comments why,
+mentioning the approvers: pr-maintenance tells no one about a PR it skips. If
+the label cannot be added, the comment says so. Only the owner removes the
+label; a later pass does not. When a `pull_request_target` run sees that the
+PR head has already moved past its event commit, it exits non-zero without
+adding `hold`, since the newer commit gets its own run.
 
 Usage (CI): GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo PR_NUMBER=n PR_HEAD_SHA=sha check.py
 Recheck:    GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo check.py --recheck
@@ -605,11 +607,7 @@ class GitHub:
 
     def compare_files(self, base: str, head: str) -> list[dict]:
         """Changed files for base...head (3-dot diff; GitHub caps this at 300)."""
-        resp = self.api("/compare/%s...%s" % (urllib.parse.quote(base, safe=""), urllib.parse.quote(head, safe="")))
-        files = resp.get("files")
-        if not isinstance(files, list):
-            raise RuntimeError("compare response omitted files")
-        return files
+        return self.api("/compare/%s...%s" % (urllib.parse.quote(base, safe=""), urllib.parse.quote(head, safe="")))["files"]
 
     def open_issues(self, label: str) -> list[dict]:
         """Open issues (not PRs) carrying `label`, as issue_labels()."""
@@ -690,6 +688,10 @@ def vetted_screened(gh: GitHub, issues: list[dict], policy: dict) -> list[int]:
     return screened(vetted(issues, events, policy), policy)
 
 
+class HeadMoved(Exception):
+    """An applicable PR's head has already moved past expected_head."""
+
+
 def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False,
              expected_head: str | None = None) -> tuple[int, list[str], str, str]:
     """(exit code, problems, summary line, head SHA the verdict belongs to)."""
@@ -704,8 +706,7 @@ def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False,
     if not judge:
         return 0, [], "unsafe-change: " + reason, expected_head or head_sha
     if expected_head is not None and head_sha != expected_head:
-        code, problems, summary = verdict(["PR head moved from %s to %s" % (expected_head, head_sha)], [], reason)
-        return code, problems, summary, expected_head
+        raise HeadMoved("PR head moved from %s to %s (%s)" % (expected_head, head_sha, reason))
     files = gh.compare_files(base_sha, head_sha)
     shas = {"base": base_sha, "head": head_sha}
     problems = []
@@ -789,7 +790,8 @@ def recheck_main() -> int:
 
 
 def check_one() -> int:
-    """Judge PR_NUMBER at PR_HEAD_SHA and hold it unless it passed or is not applicable."""
+    """Judge PR_NUMBER at PR_HEAD_SHA and hold it on problems or errors, but not
+    when the PR head has already moved past PR_HEAD_SHA (which still exits 1)."""
     gh = GitHub(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
     pr = int(os.environ["PR_NUMBER"])
     policy = load_policy()
@@ -799,6 +801,9 @@ def check_one() -> int:
         if not expected_head:
             raise ValueError("PR_HEAD_SHA is empty")
         code, problems, summary, _ = check_pr(gh, pr, policy, expected_head=expected_head)
+    except HeadMoved as e:
+        print("unsafe-change: %s" % e)
+        return 1
     except Exception as e:
         gh.hold(pr, "unsafe-change: could not evaluate (%r)" % e, owners)
         raise

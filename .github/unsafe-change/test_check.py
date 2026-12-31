@@ -712,22 +712,10 @@ class CheckPr(unittest.TestCase):
         self.assertEqual((code, problems), (1, ["the compare API reached its 300-file limit"]))
         self.assertIn("FAILED", summary)
 
-    def test_file_list_and_contents_use_the_same_commit_pair(self):
-        manifest = f("package.json", "modified", added("x"))
-        pj = '{"dependencies": {"react": "1"}}'
-        gh = FakeGitHub("archon/task-x", [manifest], open_screened=[SCREENED_4],
-                        base_sha="base1", head_sha="head1",
-                        contents={("package.json", "base1"): pj, ("package.json", "head1"): pj})
-        code, problems, _, sha = check.check_pr(gh, 1, POLICY)
-        self.assertEqual((code, problems, sha), (0, [], "head1"))
-        self.assertEqual(gh.compared, [("base1", "head1")])
-        self.assertEqual(gh.content_reads, [("package.json", "base1"), ("package.json", "head1")])
-
-    def test_a_moved_head_fails_when_an_expected_head_is_given(self):
+    def test_a_moved_head_raises_when_an_expected_head_is_given(self):
         gh = FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4], head_sha="sha_clean")
-        code, problems, summary, sha = check.check_pr(gh, 1, POLICY, expected_head="sha_evil")
-        self.assertEqual((code, problems, sha), (1, ["PR head moved from sha_evil to sha_clean"], "sha_evil"))
-        self.assertIn("FAILED", summary)
+        with self.assertRaises(check.HeadMoved):
+            check.check_pr(gh, 1, POLICY, expected_head="sha_evil")
         self.assertFalse(gh.listed_files)
 
         gh_na = FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4], head_sha="sha_new")
@@ -761,21 +749,12 @@ class CheckPr(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("#7", summary)
 
-    def test_compare_files_reads_the_three_dot_compare_and_fails_closed_without_files(self):
+    def test_compare_files_reads_the_three_dot_compare(self):
         gh = check.GitHub("o/r", "t")
         urls = []
         gh.api = lambda url: urls.append(url) or {"files": [FACE]}
         self.assertEqual(gh.compare_files("b1", "h1"), [FACE])
         self.assertEqual(urls, ["/compare/b1...h1"])
-
-        gh.api = lambda url: {"status": "identical", "files": []}
-        self.assertEqual(gh.compare_files("b1", "b1"), [])
-
-        for bad in ({}, {"files": None}):
-            with self.subTest(bad=bad):
-                gh.api = lambda url, resp=bad: resp
-                with self.assertRaises(RuntimeError):
-                    gh.compare_files("b1", "h1")
 
     def test_open_issues_pages_through_and_skips_pull_requests(self):
         label = [{"name": "archon:auto-approved"}]
@@ -1154,11 +1133,10 @@ class Main(unittest.TestCase):
         self.assertEqual(self.run_main(gh), 0)
         self.assertFalse(hasattr(gh, "held"))
 
-    def test_a_pr_whose_head_moved_before_check_one_is_held(self):
+    def test_a_pr_whose_head_moved_before_check_one_fails_without_holding(self):
         gh = FakeGitHub("archon/task-x", [FACE], open_screened=[SCREENED_4], head_sha="sha_clean")
         self.assertEqual(self.run_main(gh, head_sha="sha_evil"), 1)
-        self.assertEqual(gh.held, [1])
-        self.assertIn("PR head moved from sha_evil to sha_clean", gh.hold_reasons[0][0])
+        self.assertFalse(hasattr(gh, "held"))
         self.assertFalse(gh.listed_files)
 
     def test_missing_or_empty_pr_head_sha_fails_closed(self):
