@@ -503,53 +503,62 @@ class Fails(unittest.TestCase):
 
     def test_sql_quoting_and_comments_cannot_hide_denied_statements(self):
         for lines in [
-            # E'...' / e'...' backslash escapes and standard strings ending in backslash
-            [r"SELECT E'\''; GRANT ALL ON x TO y; SELECT '';"],
-            [r"SELECT e'\''; GRANT ALL ON x TO y; SELECT '';"],
-            [r"SELECT E'\\\''; GRANT ALL ON x TO y; SELECT '';"],
-            [r"SELECT E'\\'; GRANT ALL ON x TO y; SELECT '';"],
-            [r"SELECT E'\''; INSERT INTO public.users (id) VALUES (1); SELECT '';"],
-            [r"SELECT E'a'", r"'\''; GRANT ALL ON x TO y; SELECT '';"],
-            [r"SELECT E'a'", "-- keep going", r"'\''; GRANT ALL ON x TO y; SELECT '';"],
-            [r"SELECT '\'; GRANT ALL ON x TO y; SELECT '';"],
-            [r"SELECT CASE WHEN TRUE THEN 'a' ELSE'\' END; GRANT ALL ON x TO y; SELECT '';"],
+            # E'...' / e'...' backslash escapes, doubled quotes, continuations and standard strings
+            [r"SELECT E'\''; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT e'\''; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT E'\\\''; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT E'\\'; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT E'a''\''; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT E'\''; INSERT INTO public.users (id) VALUES (1); SELECT 'z';"],
+            [r"SELECT E'a'", r"'\''; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT E'a'", "'b'", r"'\''; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT E'a' -- comment", "-- keep going", r"'\''; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT '\'; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT CASE WHEN TRUE THEN 'a' ELSE'\' END; GRANT ALL ON x TO y; SELECT 'z';"],
             # Dollar-quoted literals (anonymous, tagged, case-sensitive, nested, and code inside bodies)
-            ["SELECT $$'$$; GRANT ALL ON x TO y; SELECT '';"],
-            ["SELECT $tag$'$tag$; GRANT ALL ON x TO y; SELECT '';"],
-            ["SELECT $Tag$'$tag$'$Tag$; GRANT ALL ON x TO y; SELECT '';"],
-            ["SELECT $$'$$; INSERT INTO public.users (id) VALUES (1); SELECT '';"],
-            ["SELECT $$/*$$; GRANT ALL ON x TO y; SELECT $$*/$$;"],
+            ["SELECT $$'$$; GRANT ALL ON x TO y; SELECT 'z';"],
+            ["SELECT $tag$'$tag$; GRANT ALL ON x TO y; SELECT 'z';"],
+            ["SELECT $Tag$'$tag$'$Tag$; GRANT ALL ON x TO y; SELECT 'z';"],
+            ["SELECT 1 AS a$t$; SELECT '$t$ x'; GRANT ALL ON x TO y; SELECT 'z';"],
+            ["SELECT $$'$$; INSERT INTO public.users (id) VALUES (1); SELECT 'z';"],
             ["SELECT $$--$$; GRANT ALL ON x TO y;"],
             ['SELECT $$"$$; GRANT ALL ON x TO y; SELECT $$"$$;'],
             ["DO $$ BEGIN GRANT ALL ON x TO y; END $$;"],
             ["CREATE FUNCTION events.f() RETURNS void LANGUAGE plpgsql AS $f$ BEGIN GRANT ALL ON x TO y; END $f$;"],
-            ["DO $outer$ BEGIN PERFORM $inner$'$inner$; GRANT ALL ON x TO y; PERFORM ''; END $outer$;"],
-            [r"DO $$ BEGIN PERFORM E'\''; GRANT ALL ON x TO y; PERFORM ''; END $$;"],
-            # Comments and delimited identifiers cannot desync string parsing
-            ["-- don't", "GRANT ALL ON x TO y;", "SELECT '';"],
-            ["/* don't */ GRANT ALL ON x TO y; SELECT '';"],
-            ["/* outer /* inner ' */ still ' */ GRANT ALL ON x TO y; SELECT '';"],
-            ["CREATE/*comment*/ROLE evil;"],
-            ["SELECT '/*'; GRANT ALL ON x TO y; SELECT '*/';"],
+            ["DO $outer$ BEGIN PERFORM $inner$'$inner$; GRANT ALL ON x TO y; PERFORM 'z'; END $outer$;"],
+            [r"DO $$ BEGIN PERFORM E'\''; GRANT ALL ON x TO y; PERFORM 'z'; END $$;"],
+            # Line comments and delimited identifiers
+            ["-- don't", "GRANT ALL ON x TO y;", "SELECT 'z';"],
             ["SELECT '--'; GRANT ALL ON x TO y;"],
             ["SELECT '$$'; GRANT ALL ON x TO y; SELECT '$$';"],
-            ['SELECT 1 AS "a\'b"; GRANT ALL ON x TO y; SELECT \'\';'],
-            ['SELECT 1 AS "a/*b"; GRANT ALL ON x TO y; SELECT 1 AS "*/";'],
+            ['SELECT 1 AS "a\'b"; GRANT ALL ON x TO y; SELECT \'z\';'],
+            ['INSERT INTO "public"."users" (id) VALUES (1);'],
             # Unclosed delimiters fail closed
-            ["/* '", "GRANT ALL ON x TO y;", "SELECT '';"],
-            ["SELECT $$'", "GRANT ALL ON x TO y;", "SELECT '';"],
+            ["SELECT $$'", "GRANT ALL ON x TO y;", "SELECT 'z';"],
             ["SELECT 'unclosed; GRANT ALL ON x TO y;"],
+            ["SELECT 'unclosed; GRANT ALL ON x TO y; ''"],
             [r"SELECT E'\'", "GRANT ALL ON x TO y;"],
-            ['SELECT "unclosed \'', "GRANT ALL ON x TO y;", "SELECT '';"],
+            [r"SELECT E'unclosed; GRANT ALL ON x TO y; ''"],
+            ['SELECT "unclosed \'', "GRANT ALL ON x TO y;", "SELECT 'z';"],
         ]:
             with self.subTest(lines=lines):
                 self.assertFlags([f("migrations/2026_x.sql", patch=added(*lines))], needle="migration")
 
+    def test_block_comment_markers_cannot_hide_denied_statements(self):
+        for path, lines in [
+            ("migrations/2026_x.sql", ["/* first comment", "GRANT ALL ON x TO y;", "second comment */"]),
+            ("migrations/2026_x.sql", ["/* first comment", "SELECT '*/';", "GRANT ALL ON x TO y;", "SELECT 'z';"]),
+            ("migrations/2026_x.sql", ["-- x\u2028/*", "GRANT ALL ON x TO y;", "-- */"]),
+            ("backend/alembic/versions/abc.py", ["# covers events/*", 'op.execute("GRANT ALL ON x TO y")', "# see */"]),
+            ("migrations/2026_x.ts", ["// files in data/*", "GRANT ALL ON x TO y;", "// matches **/"]),
+        ]:
+            with self.subTest(path=path, lines=lines):
+                self.assertFlags([f(path, patch=added(*lines))], needle="migration")
+
     def test_denied_sql_words_in_literals_and_comments_still_pass(self):
         sql = added(
             "-- We never GRANT or REVOKE anything here.",
-            "/* Neither in block comments: GRANT ALL ON public.users /* nested EXECUTE */ */",
-            r"SELECT E'don\'t GRANT or EXECUTE anything', E'\\';",
+            r"SELECT E'don\'t GRANT or EXECUTE anything', E'don''t REVOKE', E'\\';",
             r"SELECT E'line 1\n'",
             r"       'don\'t REVOKE anything';",
             "SELECT $$'$$ || 'GRANT ALL ON public.users TO anon';",

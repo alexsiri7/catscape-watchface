@@ -304,104 +304,49 @@ def dependency_problems(path: str, base_text: str | None, head_text: str | None)
 
 _SQL_IDENT = re.compile(r"[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_$\u0080-\U0010ffff]*")
 _SQL_DOLLAR_TAG = re.compile(r"\$(?:[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*)?\$")
-_SQL_MAX_DOLLAR_DEPTH = 32
+
+# What follows an opening quote, through the closing one.
+# Lookaheads stop backtracking from splitting an escaped quote pair or a comment line.
+_SQL_STRING = re.compile(r"[^']*(?:''[^']*)*'(?!')")
+_SQL_ESCAPE_STRING = re.compile(r"[^'\\]*(?:(?:\\.|'')[^'\\]*)*'(?!')", re.S)
+_SQL_DELIMITED = re.compile(r'[^"]*(?:""[^"]*)*"(?!")')
+_SQL_LINE_COMMENT = re.compile(r"--[^\n\r]*")
+# A newline-separated string continuation, through its opening quote.
+_SQL_CONTINUE = re.compile(
+    r"(?:[ \t\f\v]|--[^\n\r]*(?![^\n\r]))*[\n\r](?:[ \t\f\v\n\r]|--[^\n\r]*(?![^\n\r]))*'")
 
 
-def _scan_sql_quoted(text: str, start: int, quote: str, escape: bool = False) -> int:
-    """Index after the closing `quote` of a literal starting at `start`, or -1 if unclosed."""
-    i, n = start, len(text)
-    while i < n:
-        ch = text[i]
-        if escape and ch == "\\":
-            if i + 1 >= n:
-                return -1
-            i += 2
-        elif ch == quote:
-            if i + 1 < n and text[i + 1] == quote:
-                i += 2
-            else:
-                return i + 1
-        else:
-            i += 1
-    return -1
-
-
-def _sql_quote_continue(text: str, i: int) -> int:
-    """Index after the opening `'` of a PostgreSQL newline-separated string continuation, or -1."""
-    n, saw_nl = len(text), False
-    while i < n:
-        ch = text[i]
-        if ch in " \t\f\v":
-            i += 1
-        elif ch in "\n\r":
-            saw_nl = True
-            i += 1
-        elif text[i:i + 2] == "--":
-            i += 2
-            while i < n and text[i] not in "\n\r":
-                i += 1
-        else:
-            break
-    return i + 1 if saw_nl and i < n and text[i] == "'" else -1
-
-
-def _scan_sql_block_comment(text: str, start: int) -> int:
-    """Index after the matching `*/` of a nested block comment starting at `start`, or -1."""
-    i, n, depth = start, len(text), 1
-    while i < n and depth:
-        pair = text[i:i + 2]
-        if pair == "/*":
-            depth += 1
-            i += 2
-        elif pair == "*/":
-            depth -= 1
-            i += 2
-        else:
-            i += 1
-    return i if depth == 0 else -1
-
-
-def _sql_code(text: str, _depth: int = 0) -> str:
-    """SQL with comments removed and '...' / E'...' literals replaced by ''.
+def _sql_code(text: str) -> str:
+    """SQL with -- comments removed and '...' / E'...' literals replaced by ''.
 
     Dollar-quoted bodies are lexed recursively so SQL inside DO/function blocks
     stays checked while unmatched quotes inside them cannot hide outer code.
     Unclosed delimiters fail closed by leaving the remaining text unstripped.
     """
-    if _depth >= _SQL_MAX_DOLLAR_DEPTH:
-        return text
     out: list[str] = []
     i, n = 0, len(text)
     while i < n:
         ch = text[i]
-        if ch == "-" and text[i:i + 2] == "--":
-            i += 2
-            while i < n and text[i] not in "\n\r":
-                i += 1
-        elif ch == "/" and text[i:i + 2] == "/*":
-            end = _scan_sql_block_comment(text, i + 2)
-            if end < 0:
-                out.append(text[i:])
-                break
-            out.append(" ")
-            i = end
+        if m := _SQL_LINE_COMMENT.match(text, i):
+            i = m.end()
         elif ch == "'" or (ch in "Ee" and i + 1 < n and text[i + 1] == "'"):
             escape = ch != "'"
-            end = _scan_sql_quoted(text, i + (2 if escape else 1), "'", escape)
-            while escape and end >= 0 and (cont := _sql_quote_continue(text, end)) >= 0:
-                end = _scan_sql_quoted(text, cont, "'", True)
-            if end < 0:
+            body = _SQL_ESCAPE_STRING if escape else _SQL_STRING
+            m = body.match(text, i + (2 if escape else 1))
+            while escape and m and (cont := _SQL_CONTINUE.match(text, m.end())):
+                m = body.match(text, cont.end())
+            if not m:
                 out.append(text[i:])
                 break
             out.append("''")
-            i = end
+            i = m.end()
         elif ch == '"':
-            end = _scan_sql_quoted(text, i + 1, '"')
-            if end < 0:
+            m = _SQL_DELIMITED.match(text, i + 1)
+            if not m:
                 out.append(text[i:])
                 break
-            out.append(text[i:end])
-            i = end
+            out.append(text[i:m.end()])
+            i = m.end()
         elif ch == "$" and (m := _SQL_DOLLAR_TAG.match(text, i)):
             tag = m.group(0)
             close = text.find(tag, m.end())
@@ -409,7 +354,7 @@ def _sql_code(text: str, _depth: int = 0) -> str:
                 out.append(text[i:])
                 break
             out.append(" ")
-            out.append(_sql_code(text[m.end():close], _depth + 1))
+            out.append(_sql_code(text[m.end():close]))
             out.append(" ")
             i = close + len(tag)
         elif m := _SQL_IDENT.match(text, i):
