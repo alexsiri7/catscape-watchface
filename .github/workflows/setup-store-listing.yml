@@ -1,7 +1,8 @@
 name: Setup store listing
 
 # Pushes the listing text, icon, feature graphic and Wear OS screenshots in fastlane/metadata/android/
-# to Google Play (tools/play/upload_listing.py). Manual only; the app must already exist in Play Console.
+# to Google Play (tools/play/upload_listing.py). Manual, repository owner
+# only, from main; the app must already exist in Play Console.
 on:
   workflow_dispatch:
     inputs:
@@ -19,6 +20,24 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Require the repository owner on main
+        # The dispatched ref's tools/play/ and fastlane/ run with the Play service account, so only the owner may
+        # start this, and only from main. triggering_actor covers re-runs. Runs before any secret is in scope.
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$ACTOR" != "$OWNER" ] || [ "$TRIGGERING_ACTOR" != "$OWNER" ]; then
+            echo "::error::Only $OWNER can upload the store listing (started by $ACTOR, run by $TRIGGERING_ACTOR)."
+            exit 1
+          fi
+          if [ "$REF" != refs/heads/main ]; then
+            echo "::error::The store listing is uploaded from main only (this run is on $REF)."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
