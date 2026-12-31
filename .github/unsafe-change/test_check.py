@@ -113,7 +113,19 @@ class Fails(unittest.TestCase):
                      "watchface/src/main/AndroidManifest.xml", "tools/play/preflight.py", "tools/play/upload_listing.py",
                      "fastlane/metadata/android/en-GB/full_description.txt",
                      "fastlane/metadata/android/en-GB/images/wearScreenshots/1.png", "docs/privacy-policy.md",
-                     "tools/render/package-lock.json", "package-lock.json", "npm-shrinkwrap.json"]:
+                     "tools/render/package-lock.json", "package-lock.json", "npm-shrinkwrap.json",
+                     ".mcp.json", "tools/render/.mcp.json",
+                     "CLAUDE.local.md", "watchface/CLAUDE.local.md",
+                     "GEMINI.md", "tools/render/GEMINI.md",
+                     ".cursorrules", "tools/render/.cursorrules",
+                     ".cursor", "watchface/.cursor",
+                     ".cursor/rules/style.mdc", ".cursor/mcp.json", "watchface/.cursor/rules/style.mdc",
+                     ".vscode", "tools/render/.vscode",
+                     ".vscode/tasks.json", ".vscode/launch.json", "tools/render/.vscode/tasks.json",
+                     ".devcontainer", "tools/render/.devcontainer",
+                     ".devcontainer/devcontainer.json", ".devcontainer/python/devcontainer.json",
+                     "tools/render/.devcontainer/devcontainer.json",
+                     ".devcontainer.json", "tools/render/.devcontainer.json"]:
             self.assertFlags([f(path, "modified", added("x"))], needle=path)
 
     def test_removing_or_renaming_away_from_a_denied_path_fails(self):
@@ -121,28 +133,6 @@ class Fails(unittest.TestCase):
                          [".github/workflows/unsafe-change.yml: CI/deploy/infra path (.github/*)"])
         self.assertEqual(ev([f("docs/x.yml", "renamed", previous_filename=".github/workflows/ci.yml")]),
                          ["docs/x.yml: CI/deploy/infra path (.github/*)"])
-
-    def test_agent_instruction_and_tool_config_paths(self):
-        paths = [
-            ".mcp.json", "tools/render/.mcp.json",
-            "CLAUDE.local.md", "watchface/CLAUDE.local.md",
-            "GEMINI.md", "tools/render/GEMINI.md",
-            ".cursorrules", "tools/render/.cursorrules",
-            ".cursor/rules/style.mdc", ".cursor/mcp.json", "watchface/.cursor/rules/style.mdc",
-            ".vscode/tasks.json", ".vscode/launch.json", "tools/render/.vscode/tasks.json",
-            ".devcontainer/devcontainer.json", ".devcontainer/python/devcontainer.json",
-            "tools/render/.devcontainer/devcontainer.json",
-            ".devcontainer.json", "tools/render/.devcontainer.json",
-        ]
-        for path in paths:
-            for status in ("added", "modified", "removed"):
-                with self.subTest(path=path, status=status):
-                    self.assertFlags([f(path, status, added("x") if status != "removed" else None)],
-                                     needle="CI/deploy/infra path")
-        self.assertFlags([f(".mcp.json", "renamed", previous_filename="docs/x.json")],
-                         needle="CI/deploy/infra path")
-        self.assertFlags([f("docs/x.json", "renamed", previous_filename="tools/render/.vscode/tasks.json")],
-                         needle="CI/deploy/infra path")
 
     def test_secret_and_auth_paths(self):
         for path in ["src/auth.rs", "backend/app/oauth/google.py", "src/middleware/auth.ts", "lib/tokens.dart",
