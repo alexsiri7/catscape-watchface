@@ -12,6 +12,15 @@ const flatRoof = () => HOME.y + 9;  // a roof whose top is under Lyra's feet eve
 const lyraOf = (cmds) => cmds.find(c => c.what === 'lyra');
 const shown = (cmd) => Object.fromEntries(Object.entries(cmd).filter(([, v]) => v !== false));
 
+test('every phase has a dry and a wet moment set, each with known moments', () => {
+  const want = ['dawn', 'day', 'dusk', 'night'].flatMap(p => [p, `${p}_wet`]);
+  assert.deepEqual(Object.keys(SCENES.moment_sets).sort(), want.sort());
+  for (const [set, { moments }] of Object.entries(SCENES.moment_sets)) {
+    assert.ok(moments.length > 0, `${set} is empty`);
+    for (const m of moments) assert.ok(m in MOMENT_TICKS, `${set}: unknown moment ${m}`);
+  }
+});
+
 for (const [set, { rest, umbrella, moments }] of Object.entries(SCENES.moment_sets)) {
   for (const m of moments) {
     test(`m_${set}_${m}: first and last frames are the ${rest ?? 'standing'} idle's first frame at HOME`, () => {

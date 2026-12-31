@@ -59,7 +59,8 @@ class WorkflowCommands(unittest.TestCase):
         out = io.StringIO()
         with mock.patch.object(module, "build_service", return_value=svc), \
                 mock.patch.object(module, "open_edit", return_value={"id": "edit1"}), \
-                mock.patch.dict(os.environ, {"PLAY_SERVICE_ACCOUNT_JSON": "{}"}), contextlib.redirect_stdout(out):
+                mock.patch.dict(os.environ, {"PLAY_SERVICE_ACCOUNT_JSON": "{}", "GITHUB_STEP_SUMMARY": ""}), \
+                contextlib.redirect_stdout(out):
             module.main()
         return out.getvalue().splitlines()
 
