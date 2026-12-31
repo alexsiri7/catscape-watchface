@@ -29,9 +29,9 @@ out or runs PR code; it reads the PR's file list, patches and file
 contents from the API as data.
 
 Which issues a PR closes comes from its body, which its author writes. So a
-PR from a factory branch (factory_branch_prefix) is judged while any
-screened-only issue is open, whatever its body links. Other PRs that close no
-screened-only issue pass at once ("not applicable").
+factory PR (from a factory_branch_prefix branch or a factory_accounts author)
+is judged while any screened-only issue is open, whatever its body links.
+Other PRs that close no screened-only issue pass at once ("not applicable").
 
 An `archon:approved` counts only when the policy's `approvers` include the
 account whose `labeled` event last added it (GitHub cannot restrict who
@@ -469,6 +469,13 @@ def factory_branch(ref: str, policy: dict) -> bool:
     return ref.startswith(policy.get("factory_branch_prefix", "archon/"))
 
 
+def is_factory(pull: dict, policy: dict) -> bool:
+    """Whether `pull` is a factory PR, by branch prefix or author."""
+    accounts = {a.lower() for a in policy.get("factory_accounts") or [] if a}
+    author = ((pull.get("user") or {}).get("login") or "").lower()
+    return factory_branch(pull["head"]["ref"], policy) or author in accounts
+
+
 def approvals_to_check(issues: list[dict], policy: dict) -> list[int]:
     """Issues whose approved_label vetted() must trace to an adder: none
     without `approvers`, since then any approval counts."""
@@ -489,18 +496,17 @@ def vetted(issues: list[dict], events_by_issue: dict[int, list[dict]], policy: d
             for i in issues]
 
 
-def needs_open_screened(pull_ref: str, linked_numbers: list[int], policy: dict, force: bool) -> bool:
+def needs_open_screened(factory: bool, linked_numbers: list[int], force: bool) -> bool:
     """Whether applicability() reads the open screened-only issues: only for a
     factory PR that links none and is not forced."""
-    return factory_branch(pull_ref, policy) and not linked_numbers and not force
+    return factory and not linked_numbers and not force
 
 
-def applicability(pull_ref: str, linked_numbers: list[int], open_screened_numbers: list[int],
-                  policy: dict, force: bool) -> tuple[bool, str]:
+def applicability(factory: bool, linked_numbers: list[int], open_screened_numbers: list[int],
+                  force: bool) -> tuple[bool, str]:
     """(judge the PR?, why). A PR is judged when it closes a screened-only
     issue, or is a factory PR while one is open, or is forced."""
-    factory = factory_branch(pull_ref, policy)
-    unlinked = open_screened_numbers if needs_open_screened(pull_ref, linked_numbers, policy, force) else []
+    unlinked = open_screened_numbers if needs_open_screened(factory, linked_numbers, force) else []
     if not linked_numbers and not unlinked and not force:
         if factory:
             return False, "not applicable (factory PR; no open issue that only automated screening vetted)"
@@ -629,11 +635,11 @@ def vetted_screened(gh: GitHub, issues: list[dict], policy: dict) -> list[int]:
 def check_pr(gh: GitHub, pr: int, policy: dict, force: bool = False) -> tuple[int, list[str], str]:
     """(exit code, problems, summary line)."""
     pull = gh.api("/pulls/%d" % pr)
-    ref = pull["head"]["ref"]
+    factory = is_factory(pull, policy)
     linked = vetted_screened(gh, gh.closing_issues(pr, pull.get("body") or ""), policy)
     open_screened = (vetted_screened(gh, gh.open_issues(policy.get("screened_label", "archon:auto-approved")), policy)
-                     if needs_open_screened(ref, linked, policy, force) else [])
-    judge, reason = applicability(ref, linked, open_screened, policy, force)
+                     if needs_open_screened(factory, linked, force) else [])
+    judge, reason = applicability(factory, linked, open_screened, force)
     if not judge:
         return 0, [], "unsafe-change: " + reason
     files = gh.pr_files(pr)

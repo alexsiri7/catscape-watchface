@@ -544,12 +544,13 @@ class Screened(unittest.TestCase):
 
 
 class FakeGitHub:
-    def __init__(self, ref, files, linked=(), open_screened=(), events=None):
+    def __init__(self, ref, files, linked=(), open_screened=(), events=None, author="someone"):
         self.ref, self.files, self.linked, self.open_screened = ref, files, list(linked), list(open_screened)
         self.events, self.events_fetched, self.listed_files = events or {}, [], False
+        self.author = author
 
     def api(self, url):
-        return {"body": "", "head": {"ref": self.ref, "sha": "h"}, "base": {"sha": "b"},
+        return {"body": "", "user": {"login": self.author}, "head": {"ref": self.ref, "sha": "h"}, "base": {"sha": "b"},
                 "changed_files": len(self.files)}
 
     def closing_issues(self, pr, body):
@@ -580,35 +581,51 @@ WORKFLOW = f(".github/workflows/build.yml", "modified", patch=added("x"))
 FACE = f("watchface/src/main/res/raw/watchface.xml", "modified", patch=added("<Group/>"))
 
 
-def applicability(ref, linked=(), open_screened=(), force=False):
-    return check.applicability(ref, list(linked), list(open_screened), POLICY, force)
+def pull_obj(ref, login="someone"):
+    return {"head": {"ref": ref}, "user": None if login is None else {"login": login}}
+
+
+def applicability(factory, linked=(), open_screened=(), force=False):
+    return check.applicability(factory, list(linked), list(open_screened), force)
 
 
 class Applicability(unittest.TestCase):
+    def test_is_factory_matches_branch_prefix_or_listed_account(self):
+        self.assertTrue(check.is_factory(pull_obj("archon/task-x", "alexsiri7"), POLICY))
+        self.assertTrue(check.is_factory(pull_obj("fix-typo", "alex-siri-ltd-factory[bot]"), POLICY))
+        self.assertTrue(check.is_factory(pull_obj("fix-typo", "Alex-Siri-Ltd-Factory[bot]"), POLICY))
+        self.assertFalse(check.is_factory(pull_obj("fix-typo", "alexsiri7"), POLICY))
+        self.assertFalse(check.is_factory(pull_obj("fix-typo", None), POLICY))
+        self.assertFalse(check.is_factory({"head": {"ref": "fix-typo"}, "user": {"login": None}}, POLICY))
+        self.assertTrue(check.is_factory({"head": {"ref": "archon/task-x"}}, POLICY))
+        no_accounts = {k: v for k, v in POLICY.items() if k != "factory_accounts"}
+        self.assertFalse(check.is_factory(pull_obj("fix-typo", "alex-siri-ltd-factory[bot]"), no_accounts))
+        self.assertTrue(check.is_factory(pull_obj("archon/task-x", "someone"), no_accounts))
+
     def test_an_unlinked_factory_pr_is_judged_while_a_screened_issue_is_open(self):
-        self.assertEqual(applicability("archon/task-x", open_screened=[4]),
+        self.assertEqual(applicability(True, open_screened=[4]),
                          (True, "links no screened issue; open screened-only issue(s): #4"))
 
     def test_a_factory_pr_is_not_applicable_while_no_screened_issue_is_open(self):
-        judge, reason = applicability("archon/task-x")
+        judge, reason = applicability(True)
         self.assertFalse(judge)
         self.assertIn("not applicable (factory PR", reason)
 
-    def test_other_branches_still_go_by_the_issues_they_close(self):
-        judge, reason = applicability("fix-typo", open_screened=[4])
+    def test_non_factory_prs_still_go_by_the_issues_they_close(self):
+        judge, reason = applicability(False, open_screened=[4])
         self.assertFalse(judge)
         self.assertEqual(reason, "not applicable (the PR closes no issue that only automated screening vetted)")
-        self.assertEqual(applicability("fix-typo", linked=[4, 5]), (True, "closes #4, #5"))
-        self.assertFalse(check.needs_open_screened("fix-typo", [], POLICY, False))
+        self.assertEqual(applicability(False, linked=[4, 5]), (True, "closes #4, #5"))
+        self.assertFalse(check.needs_open_screened(False, [], False))
 
     def test_a_linked_screened_issue_names_the_link_not_the_open_ones(self):
-        self.assertFalse(check.needs_open_screened("archon/task-x", [4], POLICY, False))
-        self.assertEqual(applicability("archon/task-x", linked=[4], open_screened=[8]), (True, "closes #4"))
+        self.assertFalse(check.needs_open_screened(True, [4], False))
+        self.assertEqual(applicability(True, linked=[4], open_screened=[8]), (True, "closes #4"))
 
     def test_a_forced_pr_is_judged_without_reading_open_issues(self):
-        self.assertFalse(check.needs_open_screened("archon/task-x", [], POLICY, True))
-        self.assertEqual(applicability("fix-typo", force=True), (True, "closes (none; forced)"))
-        self.assertEqual(applicability("archon/task-x", open_screened=[4], force=True), (True, "closes (none; forced)"))
+        self.assertFalse(check.needs_open_screened(True, [], True))
+        self.assertEqual(applicability(False, force=True), (True, "closes (none; forced)"))
+        self.assertEqual(applicability(True, open_screened=[4], force=True), (True, "closes (none; forced)"))
 
 
 class Verdict(unittest.TestCase):
@@ -628,8 +645,16 @@ class CheckPr(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("ok", summary)
 
+    def test_a_non_factory_branch_pr_from_a_factory_account_is_judged(self):
+        gh = FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4], author="alex-siri-ltd-factory[bot]")
+        code, _, summary = check.check_pr(gh, 1, POLICY)
+        self.assertEqual(code, 1)
+        self.assertIn("#4", summary)
+        self.assertTrue(gh.listed_files)
+
     def test_a_pr_that_is_not_applicable_lists_no_files(self):
-        for gh in [FakeGitHub("archon/task-x", [WORKFLOW]), FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4])]:
+        for gh in [FakeGitHub("archon/task-x", [WORKFLOW]),
+                   FakeGitHub("fix-typo", [WORKFLOW], open_screened=[SCREENED_4], author="alexsiri7")]:
             code, _, summary = check.check_pr(gh, 1, POLICY)
             self.assertEqual(code, 0)
             self.assertIn("not applicable", summary)
