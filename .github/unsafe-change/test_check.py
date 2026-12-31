@@ -196,6 +196,62 @@ class Fails(unittest.TestCase):
         ]:
             self.assertFlags([f(path, "modified", added("fn ok() {}", line))], needle="process/env/socket")
 
+    def test_indirect_ways_to_the_same_code_in_added_lines(self):
+        for line in ["import json, os as o; o.system('id')", "import sys as s", "o = os", "getattr(os, 'sys' + 'tem')('id')",
+                     "getattr(m, n)()", "sys.modules['o' + 's']", "from sys import modules", "os.posix_spawn('/bin/sh', a, e)",
+                     "from os import posix_spawn", "from os import *", "from os import (", "os.__dict__[n]", "import posix",
+                     "import json, socket", "import json as j, requests", "import builtins", "++n; import subprocess",
+                     "Path.home().joinpath(n)", "p = os.path.expanduser(n)", "open('/etc/x', 'w')", "Path('~/x')",
+                     "(ROOT / '.git' / 'hooks' / 'pre-commit').write_text(s)"]:
+            with self.subTest(line=line):
+                self.assertFlags([f("tools/render/make_webp.py", "modified", added(line))], needle="process/env/socket")
+        for line in ["eval(s);", "(0, eval)(s);", "globalThis.eval(s);", "new Function(s)();", "Function(s)();",
+                     "[].map.constructor(s)();", "import vm from 'node:vm';", "process['env'].X", "process?.env.X",
+                     "const { env } = process;", "const p = process;", "import { env } from 'node:process';",
+                     "globalThis['pro' + 'cess']", "require('child_' + 'process')", "await import(name);",
+                     "import(`node:${n}`)", "require('child\\x5fprocess')", "++n; process.env.X", "os.homedir()",
+                     "fs.writeFileSync('/etc/x', s);", "fs.appendFileSync('../../../x', s);",
+                     "fs.writeFileSync(path.join(ROOT, '.git/hooks/pre-commit'), s);"]:
+            with self.subTest(line=line):
+                self.assertFlags([f("tools/render/render.mjs", "modified", added(line))], needle="process/env/socket")
+
+    def test_a_rename_into_other_rules_is_judged_whole(self):
+        for old, new, text, needle in [
+            ("tools/render/notes.txt", "tools/render/x.py", "ok = 1\nimport subprocess\n", "process/env/socket"),
+            ("tools/render/notes.txt", "tools/render/x.mjs", "process.env.X;\n", "process/env/socket"),
+            ("tools/render/x.py", "tools/render/x.mjs", "process.env.X;\n", "process/env/socket"),
+            ("docs/notes.txt", "migrations/1.sql", "GRANT ALL ON x TO y;\n", "migration"),
+        ]:
+            contents = {(new, "head"): text}
+            for patch in ({"changes": 0}, {"changes": 1, "patch": added("ok = 1")}):
+                with self.subTest(new=new, patch=patch):
+                    self.assertFlags([f(new, "renamed", previous_filename=old, **patch)], contents, needle)
+        self.assertFlags([f("tools/x.py", "renamed", previous_filename="notes.txt", changes=0)], needle="could not read")
+        self.assertFlags([f("tools/requirements.txt", "renamed", previous_filename="tools/notes.txt", changes=0)],
+                         {("tools/notes.txt", "base"): "evil==1\n", ("tools/requirements.txt", "head"): "evil==1\n"},
+                         "new dependencies: evil")
+
+    def test_a_rename_under_the_same_rules_is_judged_on_its_added_lines(self):
+        for old, new in [("a.mjs", "b.mjs"), ("a.js", "b.mjs"), ("a.py", "b.py")]:
+            contents = {("tools/" + new, "head"): "process.env.X; eval(s)\n"}
+            self.assertEqual(ev([f("tools/" + new, "renamed", previous_filename="tools/" + old, changes=0)], contents), [])
+            self.assertEqual(ev([f("tools/" + new, "renamed", previous_filename="tools/" + old, changes=1,
+                                   patch=added("ok = 1"))], contents), [])
+        self.assertFlags([f("tools/b.mjs", "renamed", previous_filename="tools/a.mjs", changes=1,
+                            patch=added("process.env.Y"))], needle="process/env/socket")
+
+    def test_scripts_without_an_extension_are_judged_by_their_interpreter(self):
+        for line, body in [("#!/usr/bin/env python3", "import subprocess"), ("#!/usr/bin/python3.12 -u", "import subprocess"),
+                           ("#!/usr/bin/env -S node --no-warnings", "process.env.X"), ("#!/bin/sh", "echo hi"),
+                           ("#!/usr/bin/perl", "print 1"), ("#!", "echo hi")]:
+            with self.subTest(line=line):
+                self.assertFlags([f("tools/run", patch=added(line, body))], needle="process/env/socket")
+                # the body was committed earlier, unscanned; this PR adds the #! line or another one
+                self.assertFlags([f("tools/run", "modified", added("x = 1"))],
+                                 {("tools/run", "head"): line + "\n" + body + "\n"}, "process/env/socket")
+        self.assertEqual(ev([f("LICENSE", patch=added("import subprocess")),
+                             f("tools/run", patch=added("#!/usr/bin/env python3", "print(1)"))]), [])
+
     def test_harmless_lookalikes_pass(self):
         self.assertEqual(ev([f("tools/render/render.mjs", "modified", added(
             "const env = { fog: 0x0b1030 };",
@@ -203,10 +259,25 @@ class Fails(unittest.TestCase):
             "const ctx = new (window.AudioContext || window.webkitAudioContext)();",
             "const websocketUrl = base + '/ws';",
             "const r = await page.evaluate(() => 1);",
-            "prefetch(x);")),
+            "prefetch(x);",
+            "const t = await page.$eval('canvas', (c) => c.width);",
+            "// the process draws every frame; Function of t, evaluated per tick",
+            "class G { constructor(c) { this.c = c; } }",
+            "const m = await import('./moments.mjs');",
+            "const fs = require('fs');",
+            "const ROOT = path.join(HERE, '../..');",
+            "fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ loop }));",
+            "const out = process.argv[2] ?? process.cwd();")),
             f("tools/render/make_scenes.py", "modified", added(
                 'pat = re.compile(r"x")',
                 "v = ast.literal_eval(s)",
+                "import json, os, sys",
+                "from os import path",
+                "import xml.etree.ElementTree as ET",
+                "XML.write_text(generate())",
+                "name = name.replace('_', '/')",
+                "img = Image.open(src); img.save(dst)",
+                "with open(path, 'w') as fh:",
                 'if __name__ == "__main__":')),
             f("watchface/src/main/res/raw/watchface.xml", "modified", added(
                 "<!-- Lyra opens her eyes -->",

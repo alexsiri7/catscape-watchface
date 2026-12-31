@@ -13,8 +13,10 @@ something on the denylist in .github/unsafe-change.yml:
   3. adds a NEW dependency (name or git/path/URL source) to a manifest, or
      edits package.json "scripts" / Cargo.toml [patch]/[replace]/build;
   4. adds lines that run processes, read environment variables, open raw
-     sockets, reach the network or evaluate code dynamically (code_patterns,
-     per file extension);
+     sockets, reach the network, evaluate code dynamically or write files
+     outside the checkout (code_patterns, per file extension, or per `#!`
+     interpreter for a file without one). A rename that changes which of
+     these or the SQL rules apply is judged on the whole file;
   5. adds migration SQL beyond ordinary changes in the app's own schema
      (migrations.deny_sql, schema-qualified names outside app_schemas).
 
@@ -91,6 +93,8 @@ STATUS_CONTEXT = "unsafe-change"
 # pr-maintenance's HOLD_LABEL, a literal there (its other hold label comes
 # from the environment).
 HELD_LABEL = "hold"
+# `#!` interpreter (without its version) -> code_patterns key.
+INTERPRETERS = {"python": "py", "node": "js", "bun": "js", "deno": "js"}
 API_ATTEMPTS = 3
 
 
@@ -110,7 +114,8 @@ def glob_match(path: str, glob: str) -> bool:
 
 
 def _patch_added(patch: str | None) -> list[str]:
-    return [l[1:] for l in (patch or "").splitlines() if l.startswith("+") and not l.startswith("+++")]
+    """Added lines. The API's patches start at `@@`: no `+++` header to skip."""
+    return [l[1:] for l in (patch or "").splitlines() if l.startswith("+")]
 
 
 # ── dependencies ─────────────────────────────────────────────────────────────
@@ -330,29 +335,47 @@ def _sensitive_word_problem(path: str, paths: list[str], words: list[str], exemp
 
 def _manifest_problems(f: dict, path: str, status: str, get) -> list[str]:
     try:
-        base_text = get(f.get("previous_filename") or path, "base") if status != "added" else None
+        previous = f.get("previous_filename") or path
+        # A file that was no manifest was never judged as one: all its dependencies are new.
+        base_text = get(previous, "base") if status != "added" and is_manifest(previous) else None
         head_text = get(path, "head") if status != "removed" else None
     except Exception as e:  # noqa: BLE001
         return ["%s: could not read the manifest (%s)" % (path, e)]
     return dependency_problems(path, base_text, head_text)
 
 
-def _added_lines(f: dict, path: str, status: str, get) -> tuple[list[str], str | None]:
-    """(added lines, problem). On a fetch failure, added is [] and problem is set."""
-    if f.get("patch") is not None:
+def _added_lines(f: dict, path: str, status: str, get, whole: bool = False) -> tuple[list[str], str | None]:
+    """(added lines, or every line if `whole`; problem). On a fetch failure,
+    the lines are [] and problem is set."""
+    whole = whole and status != "added"  # an added file's patch is the whole file
+    if f.get("patch") is not None and not whole:
         return _patch_added(f["patch"]), None
-    if status == "renamed" and not f.get("changes"):
+    if status == "renamed" and not f.get("changes") and not whole:
         return [], None  # a pure rename adds no lines
     try:
         text = get(path, "head")
     except Exception as e:  # noqa: BLE001
         return [], "%s: no diff and could not read the file (%s)" % (path, e)
-    return (text or "").splitlines(), None
+    if text is None:
+        return [], "%s: could not read the file at the PR's head" % path
+    return text.splitlines(), None
 
 
 def _extension(path: str) -> str:
     name = path.rsplit("/", 1)[-1]
     return name.rsplit(".", 1)[-1].lower() if "." in name else ""
+
+
+def _script_language(first_line: str) -> str | None:
+    """The code_patterns key for a script's `#!` line; None without one. An
+    interpreter with no key of its own is judged as a shell script."""
+    if not first_line.startswith("#!"):
+        return None
+    words = [w for w in first_line[2:].split() if not w.startswith("-") and "=" not in w]
+    names = [w.rsplit("/", 1)[-1] for w in words]
+    if names[:1] == ["env"]:
+        names = names[1:]
+    return INTERPRETERS.get(names[0].rstrip("0123456789."), "sh") if names else "sh"
 
 
 def _code_pattern_problem(path: str, added: list[str], patterns: list[str]) -> str | None:
@@ -394,13 +417,22 @@ def _file_problems(f: dict, rules: Rules, get) -> list[str]:
         return _manifest_problems(f, path, status, get)
     if status == "removed":
         return []
-    patterns = rules.code_patterns.get(_extension(path)) or []
-    is_mig = any(glob_match(path, g) for g in rules.migrations.get("paths", []))
-    if not patterns and not is_mig:
+
+    def judged_as(p):
+        return (rules.code_patterns.get(_extension(p)) or [],
+                any(glob_match(p, g) for g in rules.migrations.get("paths", [])))
+
+    patterns, is_mig = judged_as(path)
+    # A rename that changes which rules apply brings in lines they never saw.
+    whole = any(judged_as(p) != (patterns, is_mig) for p in paths[1:])
+    script = not patterns and "." not in path.rsplit("/", 1)[-1].strip(".")
+    if not patterns and not is_mig and not script:
         return []
-    added, problem = _added_lines(f, path, status, get)
+    added, problem = _added_lines(f, path, status, get, whole or script)
     if problem:
         return [problem]
+    if script and added:
+        patterns = rules.code_patterns.get(_script_language(added[0])) or []
     problems = [p for p in [_code_pattern_problem(path, added, patterns)] if p]
     if is_mig:
         problems += sql_problems(path, added, rules.migrations)
