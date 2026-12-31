@@ -49,14 +49,16 @@ permissions:
 
 env:
   PACKAGE_NAME: net.interstellarai.catscape
+  AAB_DIR: watchface/build/outputs/bundle/release
   AAB: watchface/build/outputs/bundle/release/watchface-release.aab
+  HANDOFF_ARTIFACT: unvalidated-aab-${{ github.run_number }}
   # google/watchface commit the WFF validator and memory-footprint tools are built from. Bump deliberately:
   #   git ls-remote https://github.com/google/watchface.git HEAD
   WATCHFACE_TOOLS_SHA: d1cdafa953c95d5554fc54df4bc3948befbefc4d
   PLAY_UPLOAD: ${{ (github.event_name == 'workflow_dispatch' && inputs.play_upload) || (github.event_name == 'push' && (github.ref_type == 'branch' || vars.PLAY_UPLOAD_ON_TAG != 'false')) }}
   PLAY_TRACK: ${{ inputs.track || (github.ref_type == 'tag' && vars.PLAY_TRACK) || 'wear:internal' }}
 
-# Third-party code runs in "validate", which has no secrets and whose runner is discarded; the jobs with secrets run
+# Unverified third-party code runs in "validate", which has no secrets and whose runner is discarded; the jobs with secrets run
 # only this repo's code, SHA-pinned actions and checksum-verified dependencies (gradle/verification-metadata.xml,
 # tools/play/requirements.txt).
 jobs:
@@ -68,7 +70,8 @@ jobs:
       version-code: ${{ steps.bundle.outputs.version-code }}
       sha256: ${{ steps.bundle.outputs.sha256 }}
     steps:
-      - name: Require the repository owner for tag and manual releases
+      - &owner_gate
+        name: Require the repository owner for tag and manual releases
         # A push to main ships what review merged; a v* tag or a manual run releases whatever it points at, so
         # only the owner may start one (SEC-09). triggering_actor covers re-runs. Runs before any secret is in scope.
         if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
@@ -181,7 +184,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         # Only hands the bundle to the jobs below; publish uploads the release artifact once validate passes.
         with:
-          name: unvalidated-aab-${{ github.run_number }}
+          name: ${{ env.HANDOFF_ARTIFACT }}
           path: ${{ env.AAB }}
           if-no-files-found: error
           retention-days: 30
@@ -216,8 +219,8 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unvalidated-aab-${{ github.run_number }}
-          path: watchface/build/outputs/bundle/release
+          name: ${{ env.HANDOFF_ARTIFACT }}
+          path: ${{ env.AAB_DIR }}
 
       - name: Validate the bundle's watch face XML (WFF v5)
         # The validator takes XML only, so the watchface.xml is extracted from the AAB (res/raw is stored as is).
@@ -245,19 +248,7 @@ jobs:
     env:
       VERSION_CODE: ${{ needs.bundle.outputs.version-code }}
     steps:
-      - name: Require the repository owner for tag and manual releases
-        # A push to main ships what review merged; a v* tag or a manual run releases whatever it points at, so
-        # only the owner may start one (SEC-09). triggering_actor covers re-runs. Runs before any secret is in scope.
-        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
-        env:
-          ACTOR: ${{ github.actor }}
-          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          if [ "$ACTOR" != "$OWNER" ] || [ "$TRIGGERING_ACTOR" != "$OWNER" ]; then
-            echo "::error::Only $OWNER can start a release from a v* tag or a manual run (started by $ACTOR, run by $TRIGGERING_ACTOR)."
-            exit 1
-          fi
+      - *owner_gate
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -276,8 +267,8 @@ jobs:
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: unvalidated-aab-${{ github.run_number }}
-          path: watchface/build/outputs/bundle/release
+          name: ${{ env.HANDOFF_ARTIFACT }}
+          path: ${{ env.AAB_DIR }}
 
       - name: Check this is the bundle that was signed
         # The validate job runs third-party code, so don't trust it to have left the artifact alone.
@@ -310,16 +301,6 @@ jobs:
         if: env.PLAY_UPLOAD == 'true'
         run: |
           pip install --quiet --require-hashes --only-binary=:all: -r tools/play/requirements.txt
-
-      - name: Require the Doppler token
-        if: env.PLAY_UPLOAD == 'true'
-        env:
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-        run: |
-          if [ -z "$DOPPLER_TOKEN" ]; then
-            echo "::error::DOPPLER_TOKEN secret is not set (read-only service token for Doppler shared/watchfaces)."
-            exit 1
-          fi
 
       - name: Fetch the Play credentials from Doppler
         if: env.PLAY_UPLOAD == 'true'

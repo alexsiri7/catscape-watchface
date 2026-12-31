@@ -58,7 +58,7 @@ bumping AGP or another Gradle dependency, regenerate it and add the macOS and Wi
 records the host OS's jar):
 
 ```sh
-./gradlew --write-verification-metadata sha256 assembleDebug bundleRelease
+./gradlew --write-verification-metadata sha256 --refresh-dependencies --rerun-tasks assembleDebug bundleRelease
 ```
 
 Download the matching `aapt2-<version>-osx.jar` and `aapt2-<version>-windows.jar` from
@@ -129,7 +129,7 @@ password/alias vars are set. `CATSCAPE_VERSION_CODE` sets the versionCode (defau
 Every push to `main` that touches what ends up in the AAB (`watchface/`, the Gradle build files and wrapper, or the
 Release workflow itself) runs **Actions → Release** (`.github/workflows/release.yml`) and rolls the build out on
 `wear:internal`; docs-only merges don't. Run it by hand, or push a `v*` tag, for anything else. It runs three jobs
-so third-party build code never shares a runner with secrets:
+so unverified third-party build code never shares a runner with secrets:
 
 1. **`bundle`:** fetches the upload key from Doppler and builds `bundleRelease` with versionCode = run number + 100
    (always above the manual versionCode 1);

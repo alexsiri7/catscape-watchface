@@ -260,7 +260,7 @@ and memory check, and art rendered from source. The differences are below.
   and signs the AAB, checks its signature and manifest, hands it over as `unvalidated-aab-<run>` with its SHA-256),
   `validate` (no secrets; builds the third-party `google/watchface` tools and runs the WFF validator and memory check),
   and `publish` (verifies the AAB's SHA-256 against `bundle`'s output, uploads the release artifact and optionally
-  uploads to Play). Separating `validate` onto its own runner keeps third-party build code away from secrets; checking
+  uploads to Play). Separating `validate` onto its own runner keeps unverified third-party build code away from secrets; checking
   the SHA-256 in `publish` ensures `validate` cannot tamper with the handoff artifact. Jobs with secrets run only this
   repo's code, SHA-pinned actions, Gradle dependencies verified by SHA-256 (`gradle/verification-metadata.xml`), and
   hash-locked wheels for the Play client (`tools/play/requirements.txt`, installed with `--require-hashes
