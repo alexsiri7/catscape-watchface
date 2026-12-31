@@ -6,7 +6,7 @@ name: Release
 #   2. validate — runs the third-party google/watchface WFF v5 validator and memory-footprint check with no secrets;
 #   3. publish  — verifies the bundle's SHA-256, uploads the release artifact and, when asked, uploads to Google Play:
 #                 rolled out on wear:internal, a draft on other tracks (repository variable PLAY_RELEASE_STATUS
-#                 overrides it). See README.md "Releasing to Google Play".
+#                 overrides it with completed, draft, halted or inProgress). See README.md "Releasing to Google Play".
 #
 # - Manual run (repository owner only): uploads to Play by default; untick "Upload to Google Play" to only produce
 #   the signed AAB.
@@ -257,12 +257,23 @@ jobs:
       - name: Choose the Play release status
         # Internal-track releases roll out straight away; other tracks stay drafts to promote in Play Console.
         # Derived from PLAY_TRACK here because a workflow-level env entry can't read another.
+        # Allowlist Play's TrackRelease.status values before writing to GITHUB_ENV (SEC-08).
         env:
           STATUS_OVERRIDE: ${{ vars.PLAY_RELEASE_STATUS }}
         run: |
-          if [ -n "$STATUS_OVERRIDE" ]; then status=$STATUS_OVERRIDE
-          elif [ "$PLAY_TRACK" = wear:internal ]; then status=completed
-          else status=draft; fi
+          case "$STATUS_OVERRIDE" in
+            "")
+              if [ "$PLAY_TRACK" = wear:internal ]; then status=completed
+              else status=draft; fi
+              ;;
+            completed|draft|halted|inProgress)
+              status=$STATUS_OVERRIDE
+              ;;
+            *)
+              echo "::error::PLAY_RELEASE_STATUS must be one of completed, draft, halted, inProgress."
+              exit 1
+              ;;
+          esac
           echo "PLAY_RELEASE_STATUS=$status" >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
