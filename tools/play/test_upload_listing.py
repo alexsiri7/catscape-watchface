@@ -1,10 +1,13 @@
-"""Unit tests for the LISTING_LANGUAGE check in upload_listing.py (run: python3 -m unittest discover -s tools/play).
+"""Unit tests for the LISTING_LANGUAGE check and the upload in upload_listing.py (run: python3 -m unittest discover -s tools/play).
 
 The Play API client is stubbed, so these run without google-api-python-client or credentials.
 """
 
+import contextlib
+import io
 import os
 import pathlib
+import tempfile
 import types
 import unittest
 from unittest import mock
@@ -28,6 +31,105 @@ def load(language):
         env["LISTING_LANGUAGE"] = language
     with mock.patch.dict(os.environ, env, clear=True):
         return load_script("upload_listing", stubs)
+
+
+class Request:
+    def __init__(self, run):
+        self.execute = run
+
+
+class FakePlay:
+    """An edit on a listing that already has one image of each kind; commit() records what would go live."""
+    def __init__(self, fail_upload=None):
+        self.images_now = {k: ["old.png"] for k in ("icon", "featureGraphic", "wearScreenshots")}
+        self.listing, self.committed, self.fail_upload = None, None, fail_upload
+
+    def edits(self):
+        return self
+    details = listings = images = edits
+
+    def get(self, **kw):
+        return Request(lambda: {"defaultLanguage": "en-GB"})
+
+    def update(self, body, **kw):
+        return Request(lambda: setattr(self, "listing", body))
+
+    def deleteall(self, imageType, **kw):
+        return Request(lambda: self.images_now.update({imageType: []}))
+
+    def upload(self, imageType, media_body, **kw):
+        def run():
+            name = pathlib.Path(media_body).name
+            if name == self.fail_upload:
+                raise OSError("upload failed")
+            self.images_now[imageType].append(name)
+        return Request(run)
+
+    def commit(self, **kw):
+        return Request(lambda: setattr(self, "committed", (self.listing, self.images_now)))
+
+
+class ListingUpload(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = pathlib.Path(tmp.name)
+        shots = self.base / "images" / "wearScreenshots"
+        shots.mkdir(parents=True)
+        for p in (self.base / "images" / "icon.png", self.base / "images" / "featureGraphic.png",
+                  shots / "1.png", shots / "2.png", shots / "10.png"):
+            p.write_bytes(b"png")
+        self.write(title="Title\n", short_description="Short\n", full_description="Full\n")
+
+    def write(self, **texts):
+        for name, value in texts.items():
+            (self.base / f"{name}.txt").write_text(value)
+
+    def upload(self, play):
+        module = load("en-GB")
+        module.BASE, module.IMAGES = self.base, self.base / "images"
+        module.build_service = lambda raw: play
+        module.open_edit = lambda svc, pkg, message: {"id": "edit1"}
+        module.command_text = str
+        module.MediaFileUpload = lambda path, mimetype: path
+        with mock.patch.dict(os.environ, {"PLAY_SERVICE_ACCOUNT_JSON": "{}"}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            module.main()
+
+    def test_text_over_plays_limit_stops_before_anything_changes(self):
+        for name, key, limit in (("title", "title", 30), ("short_description", "shortDescription", 80),
+                                 ("full_description", "fullDescription", 4000)):
+            with self.subTest(key=key):
+                self.write(title="Title\n", short_description="Short\n", full_description="Full\n")
+                self.write(**{name: "x" * (limit + 1)})
+                play = FakePlay()
+                with self.assertRaises(SystemExit) as raised:
+                    self.upload(play)
+                self.assertEqual(raised.exception.code, f"{key} is {limit + 1} characters; Play allows {limit}")
+                self.assertIsNone(play.listing)
+                self.assertIsNone(play.committed)
+                self.assertEqual(play.images_now,
+                                 {k: ["old.png"] for k in ("icon", "featureGraphic", "wearScreenshots")})
+
+                self.write(**{name: "x" * limit})
+                play = FakePlay()
+                self.upload(play)
+                self.assertIsNotNone(play.committed)
+
+    def test_the_listing_is_replaced_with_screenshots_in_numeric_order(self):
+        play = FakePlay()
+        self.upload(play)
+        listing, images = play.committed
+        self.assertEqual(listing, {"language": "en-GB", "title": "Title", "shortDescription": "Short",
+                                   "fullDescription": "Full"})
+        self.assertEqual(images, {"icon": ["icon.png"], "featureGraphic": ["featureGraphic.png"],
+                                  "wearScreenshots": ["1.png", "2.png", "10.png"]})
+
+    def test_a_failed_image_upload_commits_nothing(self):
+        play = FakePlay(fail_upload="2.png")
+        with self.assertRaises(OSError):
+            self.upload(play)
+        self.assertIsNone(play.committed)
 
 
 class ListingLanguage(unittest.TestCase):
