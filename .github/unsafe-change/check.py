@@ -75,7 +75,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 import yaml
 
@@ -84,7 +84,6 @@ POLICY_PATH = os.path.join(HERE, "..", "unsafe-change.yml")
 
 CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b", re.I)
 
-MANIFESTS = ("Cargo.toml", "package.json", "pyproject.toml", "go.mod", "pubspec.yaml")
 REQUIREMENTS_RE = re.compile(r"requirements[^/]*\.txt$")
 
 # Must equal pr-maintenance's UNSAFE_CHANGE_CHECK, which reads both check runs
@@ -123,11 +122,6 @@ def _patch_added(patch: str | None) -> list[str]:
 
 
 # ── dependencies ─────────────────────────────────────────────────────────────
-
-
-def is_manifest(path: str) -> bool:
-    base = path.rsplit("/", 1)[-1]
-    return base in MANIFESTS or bool(REQUIREMENTS_RE.fullmatch(base))
 
 
 def _src(spec) -> str:
@@ -259,19 +253,23 @@ def _pubspec(text: str) -> tuple[set[tuple[str, str]], dict]:
     return deps, {"dependency_overrides": doc.get("dependency_overrides")}
 
 
-def parse_manifest(path: str, text: str) -> tuple[set[tuple[str, str]], dict]:
+_PARSERS = {"Cargo.toml": _cargo, "package.json": _npm, "pyproject.toml": _pyproject,
+            "go.mod": _gomod, "pubspec.yaml": _pubspec}
+
+
+def manifest_parser(path: str) -> Callable[[str], tuple[set[tuple[str, str]], dict]] | None:
+    """What reads path's dependencies; None if it is not a manifest."""
     base = path.rsplit("/", 1)[-1]
-    parser = {"Cargo.toml": _cargo, "package.json": _npm, "pyproject.toml": _pyproject,
-              "go.mod": _gomod, "pubspec.yaml": _pubspec}.get(base, _requirements)
-    return parser(text)
+    return _requirements if REQUIREMENTS_RE.fullmatch(base) else _PARSERS.get(base)
 
 
 def dependency_problems(path: str, base_text: str | None, head_text: str | None) -> list[str]:
     """New dependency names or sources, and changed build hooks (special keys)."""
+    parse = manifest_parser(path)
     empty = "{}" if path.endswith("package.json") else ""
     try:
-        before = parse_manifest(path, empty if base_text is None else base_text)
-        after = parse_manifest(path, empty if head_text is None else head_text)
+        before = parse(empty if base_text is None else base_text)
+        after = parse(empty if head_text is None else head_text)
     except Exception as e:  # noqa: BLE001 — anything unparsable fails closed
         return ["%s: could not parse the manifest (%s)" % (path, type(e).__name__)]
     problems = []
@@ -340,8 +338,9 @@ def _sensitive_word_problem(path: str, paths: list[str], words: list[str], exemp
 def _manifest_problems(f: dict, path: str, status: str, get) -> list[str]:
     try:
         previous = f.get("previous_filename") or path
-        # A file that was not a manifest was never judged as one: all its dependencies are new.
-        base_text = get(previous, "base") if status != "added" and is_manifest(previous) else None
+        # Another format's parser never judged this text as the new path's does: all its dependencies are new.
+        judged = status != "added" and manifest_parser(previous) is manifest_parser(path)
+        base_text = get(previous, "base") if judged else None
         head_text = get(path, "head") if status != "removed" else None
     except Exception as e:  # noqa: BLE001
         return ["%s: could not read the manifest (%s)" % (path, e)]
@@ -410,7 +409,7 @@ def _file_problems(f: dict, rules: Rules, get) -> list[str]:
                or _sensitive_word_problem(path, paths, rules.words, rules.exempt))
     if problem:
         return [problem]
-    if is_manifest(path):
+    if manifest_parser(path):
         return _manifest_problems(f, path, status, get)
     if status == "removed":
         return []
@@ -419,7 +418,7 @@ def _file_problems(f: dict, rules: Rules, get) -> list[str]:
     if not patterns and not is_mig and not extensionless:
         return []
     # Lines the old path's rules never judged are new to these rules.
-    whole = extensionless or any(is_manifest(p) or _line_rules(p, rules) != (patterns, is_mig) for p in paths[1:])
+    whole = extensionless or any(manifest_parser(p) or _line_rules(p, rules) != (patterns, is_mig) for p in paths[1:])
     added, problem = _added_lines(f, path, status, get, whole)
     if problem:
         return [problem]

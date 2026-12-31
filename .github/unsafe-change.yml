@@ -117,29 +117,25 @@ sensitive_path_exempt:
 #    `sh` rule holds it.
 #
 #    A denylist cannot be complete. Known to pass: names and paths built at
-#    run time, code split across lines, chained `.parent` steps out of the
-#    checkout, modules not named here, and `#!` files with an extension not
-#    listed here.
+#    run time or spelled with escapes (outside import and require strings),
+#    code split across lines, chained `.parent` steps out of the checkout,
+#    modules not named here, and `#!` files with an extension not listed here.
 code_patterns:
   py:
     - '\bsubprocess\b'
-    - '\bos\s*\.\s*(system|popen|exec\w*|(posix_)?spawn\w*|fork\w*|environb?|getenvb?|putenv)\b'
-    - '\bfrom\s+os\s+import\b.*\b(system|popen|exec\w*|(posix_)?spawn\w*|fork\w*|environb?|getenvb?|putenv)\b'
-    # The same code reached indirectly: os/sys renamed or import-listed out
-    # of sight, looked up by name, or imported in a list.
+    - '(\bos\s*\.\s*|\bfrom\s+os\s+import\b.*\b)(system|popen|exec\w*|(posix_)?spawn\w*|fork\w*|environb?|getenvb?|putenv)\b'
+    # The same code reached indirectly: renamed, import-listed out of sight,
+    # or looked up by name.
     - '\bfrom\s+(os|sys)\s+import\s*(\*|\\|\([^)]*$)'
     - '\b(os|sys)\s+as\s+\w'
-    - '=\s*(os|sys)\s*([;,#)]|$)'
+    - '=\s*(os|sys|eval|exec|compile|getattr|globals|locals|vars)\s*([;,#)]|$)'
     - '\bsys\s*\.\s*modules\b'
     - '\bfrom\s+sys\s+import\b.*\bmodules\b'
     - '(?<![\w.])(getattr|globals|locals|vars)\s*\('
-    - '\b(import|from)\s+(posix|builtins)\b'
-    - '\bimport\s[\w.,\s]*,\s*(socket|pty|pexpect|posix|builtins|urllib|urllib3|http|requests|httpx|aiohttp|ftplib|smtplib|telnetlib|xmlrpc|websocket|websockets)\b'
+    - '\b(from\s|import\s([\w.,\s]*,)?)\s*(socket|pty|pexpect|posix|builtins|urllib|urllib3|http|requests|httpx|aiohttp|ftplib|smtplib|telnetlib|xmlrpc|websocket|websockets)\b'
     - '\bcreate_subprocess_\w+'
-    - '\b(import|from)\s+(socket|pty|pexpect)\b'
     - '\bsocket\.socket\b'
     - '\bload_dotenv\b'
-    - '\b(import|from)\s+(urllib|urllib3|http|requests|httpx|aiohttp|ftplib|smtplib|telnetlib|xmlrpc|websocket|websockets)\b'
     - '\b(urllib\.request|http\.client|urlopen)\b'
     - '\b__(import|builtins|dict)__\b'
     - '\bimportlib\b'
@@ -147,29 +143,32 @@ code_patterns:
     - '(?<![\w.])compile\s*\('
     - '\b(expanduser|expandvars)\b|\bPath\s*\.\s*home\b'
     # A quoted path outside the checkout, or into .git or agent/editor config.
-    - &outside '[''"`](~\w*/|(\.\./){2}\.\.|/(home|root|etc|usr|var|tmp|opt|bin|sbin|lib|dev|proc|sys|run|mnt|media|srv|boot|Users|Library|private)\b)|[''"`/]\.(git|husky|claude|cursor|vscode|devcontainer|mcp\.json)(?=[/''"`])'
+    - &outside '[''"`](~\w*/|(\.\./){2}\.\.|/(home|root|etc|usr|var|tmp|opt|bin|sbin|lib|dev|proc|sys|run|mnt|media|srv|boot|Users|Library|private)\b)|[''"`/](\.(git|archon|husky|claude|cursor|cursorrules|vscode|devcontainer(\.json)?|mcp\.json)|(CLAUDE(\.local)?|AGENTS|GEMINI)\.md)(?=[/''"`])'
   js: &js
     - '\bchild_process\b'
-    - '\bprocess\s*(\?\s*)?\.\s*env\b'
-    - '\bprocess\s*(\?\.\s*)?\['
-    - '=\s*(globalThis\s*\.\s*)?process\s*([;,)]|$)'
-    - '[''"](node:)?process[''"]'
-    - '\bimport\.meta\.env\b'
-    - '\bBun\.(spawn|spawnSync|env)\b'
-    - '\bBun\.\$'
+    - '\b(process|import\s*\.\s*meta)\s*(\?\s*)?\.\s*env\b'
+    - '\bBun\s*(\?\s*)?\.\s*(spawn|spawnSync|env|\$)'
     - 'import\s*\{[^}]*\$[^}]*\}\s*from\s*[''"]bun[''"]'
-    - '\bDeno\.(run|Command|env)\b'
-    - '(require\s*\(\s*|from\s+|import\s*\(\s*)[''"](node:)?(net|dgram|tls|cluster|worker_threads|http|https|http2|dns|vm)[''"]'
+    - '\bDeno\s*(\?\s*)?\.\s*(run|Command|env)\b'
+    - '(require\s*\(\s*|from\s*|import\s*\(\s*)[''"](node:)?(net|dgram|tls|cluster|worker_threads|http|https|http2|dns|vm)[''"]'
     - '\b(execa|shelljs)\b'
-    - '\bfetch\s*\('
+    - '\bfetch\s*(\?\s*\.\s*)?\('
     - '\bXMLHttpRequest\b'
-    - '\bnew\s+WebSocket\b'
+    - '\bWebSocket\b'
     - '\bsendBeacon\b'
-    # Playwright's page.evaluate()/$eval() are ordinary; the global eval is not.
-    - '(?<![\w$.])eval\s*\(|[=,(]\s*eval\s*[;,)]|\b(globalThis|window|self|global)\s*\.\s*(eval|Function)\b'
-    - '(?<![\w$.])Function\s*\(|\bnew\s+Function\b|\.\s*constructor\s*\('
-    # require()/import() of anything but one plain string.
-    - '(?<![\w$.])(require|import)\s*\(\s*(?!\s|''[^''\\]*''\s*[,)]|"[^"\\]*"\s*[,)])'
+    # Any mention of the global eval or Function, comments included.
+    # Playwright's page.evaluate() and $eval() are ordinary.
+    - '(?<![\w$])(eval|Function)\b'
+    - '\.\s*constructor\b(?!\s*(\.\s*name\b|[!=]==))|\bconstructor\s*:'
+    # The names above reached indirectly: by a computed or quoted member, or
+    # handed on under another name.
+    - '\b(process|import\s*\.\s*meta|Bun|Deno)\s*(\?\s*\.\s*)?\['
+    - '[''"`]((node:)?process|require|constructor|fetch)[''"`]'
+    - '([=,(\[:>|&?]|\breturn\b)\s*((globalThis|global|window|self|module)\s*(\?\s*)?\.\s*)?(process|require|fetch|globalThis|global|import\s*\.\s*meta|Bun|Deno)\s*([;,)\]}]|$)'
+    # Loading anything but one plain string.
+    - '(?<![\w$])(require|import)\s*\(\s*(?!\s|''[^''\\]*''\s*[,)]|"[^"\\]*"\s*[,)])'
+    - '\brequire\s*(\?\s*\.|\.\s*(call|apply|bind)\b)|\b(createRequire|getBuiltinModule)\b'
+    - '\b(from|import)\s*(''[^''\\]*\\|"[^"\\]*\\)'
     - '\bhomedir\b'
     - *outside
   mjs: *js
