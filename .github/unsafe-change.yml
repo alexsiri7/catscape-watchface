@@ -119,7 +119,8 @@ sensitive_path_exempt:
 #    A denylist cannot be complete. Known to pass: names and paths built at
 #    run time or spelled with escapes (outside import and require strings),
 #    code split across lines or by a comment inside the expression, Python
-#    names handed on by anything but `=` (`return os`, `run(os)`), chained
+#    names handed on anywhere but first after `=`, brackets aside
+#    (`return os`, `run(os)`, `o = x or os`, `n, o = 1, os`), chained
 #    `.parent` steps out of the checkout, modules not named here, and `#!`
 #    files with an extension not listed here.
 code_patterns:
