@@ -83,9 +83,10 @@ class Passes(unittest.TestCase):
     def test_render_requirements_are_pinned(self):
         with open(os.path.join(check.HERE, "..", "..", "tools", "render", "requirements.txt")) as fh:
             text = fh.read()
-        for line in text.splitlines():
-            if line.strip() and not line.startswith("#"):
-                self.assertRegex(line, r"\A[A-Za-z0-9._-]+==[0-9][\w.]*\Z")
+        pins = [line for line in text.splitlines() if line.strip() and not line.startswith("#")]
+        self.assertTrue(pins)
+        for line in pins:
+            self.assertRegex(line, r"\A[A-Za-z0-9._-]+==[0-9][\w.]*\Z")
         self.assertEqual(check.parse_manifest("tools/render/requirements.txt", text)[1], {"options and direct URLs": []})
 
 
@@ -108,8 +109,10 @@ class Fails(unittest.TestCase):
             self.assertFlags([f(path, "modified", added("x"))], needle=path)
 
     def test_removing_or_renaming_away_from_a_denied_path_fails(self):
-        self.assertFlags([f(".github/workflows/unsafe-change.yml", "removed")])
-        self.assertFlags([f("docs/x.yml", "renamed", previous_filename=".github/workflows/ci.yml")])
+        self.assertEqual(ev([f(".github/workflows/unsafe-change.yml", "removed")]),
+                         [".github/workflows/unsafe-change.yml: CI/deploy/infra path (.github/*)"])
+        self.assertEqual(ev([f("docs/x.yml", "renamed", previous_filename=".github/workflows/ci.yml")]),
+                         ["docs/x.yml: CI/deploy/infra path (.github/*)"])
 
     def test_secret_and_auth_paths(self):
         for path in ["src/auth.rs", "backend/app/oauth/google.py", "src/middleware/auth.ts", "lib/tokens.dart",
@@ -159,7 +162,8 @@ class Fails(unittest.TestCase):
 
         def boom(p, side):
             raise OSError("api down")
-        self.assertTrue(check.evaluate([f("Cargo.toml", "modified", added("x"))], POLICY, boom))
+        self.assertEqual(check.evaluate([f("Cargo.toml", "modified", added("x"))], POLICY, boom),
+                         ["Cargo.toml: could not read the manifest (api down)"])
 
     def test_process_env_and_socket_code_in_added_lines(self):
         for path, line in [
