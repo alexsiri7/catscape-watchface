@@ -118,8 +118,10 @@ sensitive_path_exempt:
 #
 #    A denylist cannot be complete. Known to pass: names and paths built at
 #    run time or spelled with escapes (outside import and require strings),
-#    code split across lines, chained `.parent` steps out of the checkout,
-#    modules not named here, and `#!` files with an extension not listed here.
+#    code split across lines or by a comment inside the expression, Python
+#    names handed on by anything but `=` (`return os`, `run(os)`), chained
+#    `.parent` steps out of the checkout, modules not named here, and `#!`
+#    files with an extension not listed here.
 code_patterns:
   py:
     - '\bsubprocess\b'
@@ -128,7 +130,7 @@ code_patterns:
     # or looked up by name.
     - '\bfrom\s+(os|sys)\s+import\s*(\*|\\|\([^)]*$)'
     - '\b(os|sys)\s+as\s+\w'
-    - '=\s*(os|sys|eval|exec|compile|getattr|globals|locals|vars)\s*([;,#)]|$)'
+    - '=[\s(\[{]*(os|sys|eval|exec|compile|getattr|globals|locals|vars)(?!\w|\s*[.(\[=])'
     - '\bsys\s*\.\s*modules\b'
     - '\bfrom\s+sys\s+import\b.*\bmodules\b'
     - '(?<![\w.])(getattr|globals|locals|vars)\s*\('
@@ -152,22 +154,23 @@ code_patterns:
     - '\bDeno\s*(\?\s*)?\.\s*(run|Command|env)\b'
     - '(require\s*\(\s*|from\s*|import\s*\(\s*)[''"](node:)?(net|dgram|tls|cluster|worker_threads|http|https|http2|dns|vm)[''"]'
     - '\b(execa|shelljs)\b'
-    - '\bfetch\s*(\?\s*\.\s*)?\('
+    - '\bfetch\s*(\?\s*\.\s*)?[(`]'
     - '\bXMLHttpRequest\b'
     - '\bWebSocket\b'
     - '\bsendBeacon\b'
     # Any mention of the global eval or Function, comments included.
     # Playwright's page.evaluate() and $eval() are ordinary.
     - '(?<![\w$])(eval|Function)\b'
-    - '\.\s*constructor\b(?!\s*(\.\s*name\b|[!=]==))|\bconstructor\s*:'
-    # The names above reached indirectly: by a computed or quoted member, or
-    # handed on under another name.
-    - '\b(process|import\s*\.\s*meta|Bun|Deno)\s*(\?\s*\.\s*)?\['
-    - '[''"`]((node:)?process|require|constructor|fetch)[''"`]'
-    - '([=,(\[:>|&?]|\breturn\b)\s*((globalThis|global|window|self|module)\s*(\?\s*)?\.\s*)?(process|require|fetch|globalThis|global|import\s*\.\s*meta|Bun|Deno)\s*([;,)\]}]|$)'
+    - '\.\s*constructor\b(?!\s*(\.\s*name\b|[!=]==))|\bconstructor\s*:|[''"`]constructor[''"`]'
+    # These names reached indirectly: by a computed member, or handed on: any
+    # mention as a value or in quotes. The rules above judge calls and members.
+    # Not handed on: an assignment to the name, a comparison, or prose (the
+    # name after or before another word).
+    - '\b(process|import\s*\.\s*meta|Bun|Deno|require|fetch|globalThis|global)\s*(\?\s*\.\s*)?\['
+    - '([=,(\[{:|&?>.''"`]|\b(return|yield|await|throw|default)\b)\s*(process|import\s*\.\s*meta|Bun|Deno|require|fetch|globalThis|global)(?![\w$]|\s*(\?\s*)?\.|\s*[(\[=$]|\s*!=|\s+(?!(as|satisfies)\b)\w)'
     # Loading anything but one plain string.
     - '(?<![\w$])(require|import)\s*\(\s*(?!\s|''[^''\\]*''\s*[,)]|"[^"\\]*"\s*[,)])'
-    - '\brequire\s*(\?\s*\.|\.\s*(call|apply|bind)\b)|\b(createRequire|getBuiltinModule)\b'
+    - '\brequire\s*\?\s*\.|\b(require|fetch)\s*(\?\s*)?\.\s*(call|apply|bind)\b|\b(createRequire|getBuiltinModule)\b'
     - '\b(from|import)\s*(''[^''\\]*\\|"[^"\\]*\\)'
     - '\bhomedir\b'
     - *outside

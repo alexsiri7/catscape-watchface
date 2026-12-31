@@ -223,7 +223,11 @@ class Fails(unittest.TestCase):
                 "import sys as s",
                 "o = os",
                 "o, n = os, 1",
+                "o = os  # x",
+                "o = os or x",
+                "o = sys if a else b",
                 "e = eval",
+                "e = (eval)",
                 "getattr(os, 'x')",
                 "vars(os)['s']",
                 "sys.modules['os']",
@@ -281,6 +285,10 @@ class Fails(unittest.TestCase):
                 "const { env } = import.meta;",
                 "const f = fetch;",
                 "fetch?.(u)",
+                "fetch`https://x`",
+                "fetch.call(null, u)",
+                "const f = fetch.bind(null);",
+                "fetch['call'](null, u)",
                 "import { env } from 'node:process';",
                 "globalThis['process'].env",
                 "require('child_' + 'process')",
@@ -309,6 +317,50 @@ class Fails(unittest.TestCase):
             for line in lines:
                 with self.subTest(line=line):
                     self.assertFlags([f(path, "modified", added("ok", line))], needle="process/env/socket")
+
+    def test_a_denied_javascript_name_handed_on_is_held(self):
+        for name in ["process", "import.meta", "Bun", "Deno", "require", "fetch", "globalThis", "global"]:
+            for form in [
+                "const p = {};",
+                "const p = {}",
+                "const p = {} // alias",
+                "const p = {} /* alias */;",
+                "const p = {} ?? b;",
+                "const p = {} || b;",
+                "const p = {} && b;",
+                "const p = {} as any;",
+                "const p = {} satisfies T;",
+                "const p = {}!;",
+                "const p = a ?? {};",
+                "const p = a || {};",
+                "const p = a && {};",
+                "const p = c ? {} : b;",
+                "const p = c ? b : {};",
+                "const p = [{}];",
+                "const p = <any>{};",
+                "const p = ({}).x;",
+                "const p = this.{};",
+                "const p = globalThis['{}'];",
+                "const p = window?.[`{}`];",
+                "const p = {}[k];",
+                "const o = { r: {} };",
+                "const o = { ...{} };",
+                "const o = { {} };",
+                "const o = { {}, a };",
+                "const f = () => {};",
+                "run({});",
+                "run(a, {});",
+                "return {};",
+                "yield {};",
+                "await {};",
+                "throw {};",
+                "export default {}",
+                "export { {} };",
+                "export { {} as p };",
+            ]:
+                line = form.replace("{}", name)
+                with self.subTest(line=line):
+                    self.assertFlags([f("a.mjs", "modified", added(line))], needle="process/env/socket")
 
     def test_no_added_text_is_skipped_when_a_patch_is_split_into_lines(self):
         for path, line in [
@@ -368,7 +420,12 @@ class Fails(unittest.TestCase):
             "class G { constructor(c) { this.c = c; } }",
             "if (a.constructor === Array) log(a.constructor.name);",
             "// These poses require the game's own process, not a global one.",
+            "// Slow frames: fetch the sprite once, require no global state in the page process",
             "if (typeof f === 'function') f(window);",
+            "globalThis.fetch = stub;",
+            "if (typeof process !== 'undefined') log(`process ${process.pid}`);",
+            "const HERE = path.dirname(fileURLToPath(import.meta.url));",
+            "import { step } from './process.mjs';",
             "const m = await import('./moments.mjs');",
             "const fs = require('fs');",
             "import { ROOT } from '../render/layout.mjs';",
@@ -395,6 +452,8 @@ class Fails(unittest.TestCase):
                 "img.save(os.path.join(ROOT, 'a.png'))",
                 "img = Image.open(d + '/a.png')",
                 "if 'x' == os.name:",
+                "here = (os.path.dirname(p), sys.argv[1])",
+                "x = vars['a']",
                 "open(ROOT / '.gitignore')",
                 'pat = re.compile(r"x")',
                 "v = ast.literal_eval(s)",
