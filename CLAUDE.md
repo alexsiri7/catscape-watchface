@@ -59,6 +59,6 @@ This repo is worked on by the Archon factory (issue pickup, PR review, PR mainte
 the factory's automated screening vetted (`archon:auto-approved`) must pass the `unsafe-change` check
 (`.github/unsafe-change.yml`). It holds changes to CI and workflows, Gradle files (including the signing config and
 the wrapper), `AndroidManifest.xml`, `tools/play/`, `fastlane/`, `docs/privacy-policy.md`, `CLAUDE.md`, new
-dependencies and process/env code for the owner. Watch face XML, drawables, `tools/render/` changes and docs pass,
-except added XML lines matching `code_patterns.xml` (dynamic-eval calls and dunders), which fail like code. Add the
-`hold` label to park a PR.
+dependencies, and added lines matching `code_patterns` for the owner: processes, environment variables, network,
+dynamic code, and paths outside the checkout or into `.git`/tool config; in XML, only eval calls and dunders. Other
+watch face XML, drawables, `tools/render/` changes and docs pass. Add the `hold` label to park a PR.

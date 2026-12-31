@@ -13,8 +13,10 @@ something on the denylist in .github/unsafe-change.yml:
   3. adds a NEW dependency (name or git/path/URL source) to a manifest, or
      edits package.json "scripts" / Cargo.toml [patch]/[replace]/build;
   4. adds lines that run processes, read environment variables, open raw
-     sockets, reach the network or evaluate code dynamically (code_patterns,
-     per file extension);
+     sockets, reach the network, evaluate code dynamically, or name a path
+     outside the checkout or in .git or agent/editor config (code_patterns,
+     per file extension; a `#!` file without one counts as a shell script).
+     A file renamed from a path judged by other rules is read whole;
   5. adds migration SQL beyond ordinary changes in the app's own schema
      (migrations.deny_sql, schema-qualified names outside app_schemas).
 
@@ -23,7 +25,7 @@ PR unless this check is green; on failure the owner reviews it.
 
 Runs as `pull_request_target`, so this file and the policy come from the
 base branch: a PR cannot weaken the check that judges it. It never checks
-out or runs PR code; it reads the PR's file list, patches and manifest
+out or runs PR code; it reads the PR's file list, patches and file
 contents from the API as data.
 
 Which issues a PR closes comes from its body, which its author writes. So a
@@ -73,7 +75,7 @@ import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import NamedTuple
+from typing import Callable, NamedTuple
 
 import yaml
 
@@ -82,7 +84,6 @@ POLICY_PATH = os.path.join(HERE, "..", "unsafe-change.yml")
 
 CLOSING_RE = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b", re.I)
 
-MANIFESTS = ("Cargo.toml", "package.json", "pyproject.toml", "go.mod", "pubspec.yaml")
 REQUIREMENTS_RE = re.compile(r"requirements[^/]*\.txt$")
 
 # Must equal pr-maintenance's UNSAFE_CHANGE_CHECK, which reads both check runs
@@ -109,16 +110,18 @@ def glob_match(path: str, glob: str) -> bool:
     return "/" not in glob and fnmatch.fnmatchcase(path.rsplit("/", 1)[-1], glob)
 
 
+def _code_lines(text: str) -> list[str]:
+    """text split where Python or JavaScript ends a line. Not splitlines():
+    that also splits at characters both allow inside one, like a form feed."""
+    return re.split("[\\n\\r\\u2028\\u2029]", text)
+
+
 def _patch_added(patch: str | None) -> list[str]:
-    return [l[1:] for l in (patch or "").splitlines() if l.startswith("+") and not l.startswith("+++")]
+    """Added lines. The API's patches start at `@@`: there is no `+++` header to skip."""
+    return [c for l in (patch or "").split("\n") if l.startswith("+") for c in _code_lines(l[1:])]
 
 
 # ── dependencies ─────────────────────────────────────────────────────────────
-
-
-def is_manifest(path: str) -> bool:
-    base = path.rsplit("/", 1)[-1]
-    return base in MANIFESTS or bool(REQUIREMENTS_RE.fullmatch(base))
 
 
 def _src(spec) -> str:
@@ -250,19 +253,23 @@ def _pubspec(text: str) -> tuple[set[tuple[str, str]], dict]:
     return deps, {"dependency_overrides": doc.get("dependency_overrides")}
 
 
-def parse_manifest(path: str, text: str) -> tuple[set[tuple[str, str]], dict]:
+_PARSERS = {"Cargo.toml": _cargo, "package.json": _npm, "pyproject.toml": _pyproject,
+            "go.mod": _gomod, "pubspec.yaml": _pubspec}
+
+
+def manifest_parser(path: str) -> Callable[[str], tuple[set[tuple[str, str]], dict]] | None:
+    """What reads path's dependencies; None if it is not a manifest."""
     base = path.rsplit("/", 1)[-1]
-    parser = {"Cargo.toml": _cargo, "package.json": _npm, "pyproject.toml": _pyproject,
-              "go.mod": _gomod, "pubspec.yaml": _pubspec}.get(base, _requirements)
-    return parser(text)
+    return _requirements if REQUIREMENTS_RE.fullmatch(base) else _PARSERS.get(base)
 
 
 def dependency_problems(path: str, base_text: str | None, head_text: str | None) -> list[str]:
     """New dependency names or sources, and changed build hooks (special keys)."""
+    parse = manifest_parser(path)
     empty = "{}" if path.endswith("package.json") else ""
     try:
-        before = parse_manifest(path, empty if base_text is None else base_text)
-        after = parse_manifest(path, empty if head_text is None else head_text)
+        before = parse(empty if base_text is None else base_text)
+        after = parse(empty if head_text is None else head_text)
     except Exception as e:  # noqa: BLE001 — anything unparsable fails closed
         return ["%s: could not parse the manifest (%s)" % (path, type(e).__name__)]
     problems = []
@@ -330,24 +337,30 @@ def _sensitive_word_problem(path: str, paths: list[str], words: list[str], exemp
 
 def _manifest_problems(f: dict, path: str, status: str, get) -> list[str]:
     try:
-        base_text = get(f.get("previous_filename") or path, "base") if status != "added" else None
+        previous = f.get("previous_filename") or path
+        # Another format's parser never judged this text as the new path's does: all its dependencies are new.
+        judged = status != "added" and manifest_parser(previous) is manifest_parser(path)
+        base_text = get(previous, "base") if judged else None
         head_text = get(path, "head") if status != "removed" else None
     except Exception as e:  # noqa: BLE001
         return ["%s: could not read the manifest (%s)" % (path, e)]
     return dependency_problems(path, base_text, head_text)
 
 
-def _added_lines(f: dict, path: str, status: str, get) -> tuple[list[str], str | None]:
-    """(added lines, problem). On a fetch failure, added is [] and problem is set."""
-    if f.get("patch") is not None:
+def _added_lines(f: dict, path: str, status: str, get, whole: bool) -> tuple[list[str], str | None]:
+    """(added lines, or every line of the file if `whole`; problem). On a
+    fetch failure, the lines are [] and problem is set."""
+    if f.get("patch") is not None and (not whole or status == "added"):
         return _patch_added(f["patch"]), None
-    if status == "renamed" and not f.get("changes"):
+    if status == "renamed" and not f.get("changes") and not whole:
         return [], None  # a pure rename adds no lines
     try:
         text = get(path, "head")
     except Exception as e:  # noqa: BLE001
         return [], "%s: no diff and could not read the file (%s)" % (path, e)
-    return (text or "").splitlines(), None
+    if text is None:
+        return [], "%s: no such file at the PR's head" % path
+    return _code_lines(text), None
 
 
 def _extension(path: str) -> str:
@@ -382,6 +395,12 @@ def _rules(policy: dict) -> Rules:
     )
 
 
+def _line_rules(path: str, rules: Rules) -> tuple[list[str], bool]:
+    """(code patterns, is a migration?): what a path's added lines are judged by."""
+    return (rules.code_patterns.get(_extension(path)) or [],
+            any(glob_match(path, g) for g in rules.migrations.get("paths", [])))
+
+
 def _file_problems(f: dict, rules: Rules, get) -> list[str]:
     """One file's problems, judged by the module docstring's rules in that order."""
     path, status = f["filename"], f["status"]
@@ -390,17 +409,21 @@ def _file_problems(f: dict, rules: Rules, get) -> list[str]:
                or _sensitive_word_problem(path, paths, rules.words, rules.exempt))
     if problem:
         return [problem]
-    if any(is_manifest(p) for p in paths):
+    if manifest_parser(path):
         return _manifest_problems(f, path, status, get)
     if status == "removed":
         return []
-    patterns = rules.code_patterns.get(_extension(path)) or []
-    is_mig = any(glob_match(path, g) for g in rules.migrations.get("paths", []))
-    if not patterns and not is_mig:
+    patterns, is_mig = _line_rules(path, rules)
+    extensionless = "." not in path.rsplit("/", 1)[-1].lstrip(".")
+    if not patterns and not is_mig and not extensionless:
         return []
-    added, problem = _added_lines(f, path, status, get)
+    # Lines the old path's rules never judged are new to these rules.
+    whole = extensionless or any(manifest_parser(p) or _line_rules(p, rules) != (patterns, is_mig) for p in paths[1:])
+    added, problem = _added_lines(f, path, status, get, whole)
     if problem:
         return [problem]
+    if extensionless and added and added[0].startswith("#!"):
+        patterns = rules.code_patterns.get("sh") or []
     problems = [p for p in [_code_pattern_problem(path, added, patterns)] if p]
     if is_mig:
         problems += sql_problems(path, added, rules.migrations)
@@ -413,8 +436,10 @@ def evaluate(files: list[dict], policy: dict, fetch=None) -> list[str]:
     Each file: {filename, status, patch?, previous_filename?} as the GitHub
     pulls/files API returns them. fetch(path, "base"|"head") returns the
     file's text at that side of the PR, or None if it does not exist there;
-    it is called for dependency manifests, and for files a pattern must scan
-    whose patch the API left out. It may raise: that fails closed.
+    it is called for dependency manifests, for files a pattern must scan
+    whose patch the API left out, and for files read whole: those without an
+    extension, and those renamed from a path judged by other rules. It may
+    raise: that fails closed.
     """
     rules = _rules(policy)
 
