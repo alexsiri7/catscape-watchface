@@ -54,6 +54,20 @@ deny_paths:
   - "AGENTS.md"
   - ".claude/*"
   - ".archon/*"
+  - "CLAUDE.local.md"
+  - "GEMINI.md"
+  - ".mcp.json"
+  - ".cursorrules"
+  - ".cursor"
+  - ".cursor/*"
+  - "*/.cursor/*"
+  - ".vscode"
+  - ".vscode/*"
+  - "*/.vscode/*"
+  - ".devcontainer"
+  - ".devcontainer/*"
+  - "*/.devcontainer/*"
+  - ".devcontainer.json"
 
 # Per-repo additions to deny_paths.
 extra_deny_paths:

@@ -54,6 +54,13 @@ class Passes(unittest.TestCase):
             f("tests/snapshots/source_horniman.snap"),
             f("docs/adding-a-scraper.md", "modified", added("notes")),
             f("README.md", "modified", added("- Horniman")),
+            f("DECISIONS.md", "modified", added("notes")),
+            f("docs/cursor/notes.md", "modified", added("notes")),
+            f("docs/vscode/notes.md", "modified", added("notes")),
+            f("docs/devcontainer/notes.md", "modified", added("notes")),
+            f("docs/mcp.json", "modified", added("{}")),
+            f("foo.vscode/tasks.json", "modified", added("{}")),
+            f("foo.cursor/rule.mdc", "modified", added("x")),
             f("migrations/20260926400000_seed_horniman.sql", patch=SEED),
             f("src/old.rs", "removed"),
         ]), [])
@@ -106,7 +113,19 @@ class Fails(unittest.TestCase):
                      "watchface/src/main/AndroidManifest.xml", "tools/play/preflight.py", "tools/play/upload_listing.py",
                      "fastlane/metadata/android/en-GB/full_description.txt",
                      "fastlane/metadata/android/en-GB/images/wearScreenshots/1.png", "docs/privacy-policy.md",
-                     "tools/render/package-lock.json", "package-lock.json", "npm-shrinkwrap.json"]:
+                     "tools/render/package-lock.json", "package-lock.json", "npm-shrinkwrap.json",
+                     ".mcp.json", "tools/render/.mcp.json",
+                     "CLAUDE.local.md", "watchface/CLAUDE.local.md",
+                     "GEMINI.md", "tools/render/GEMINI.md",
+                     ".cursorrules", "tools/render/.cursorrules",
+                     ".cursor", "watchface/.cursor",
+                     ".cursor/rules/style.mdc", ".cursor/mcp.json", "watchface/.cursor/rules/style.mdc",
+                     ".vscode", "tools/render/.vscode",
+                     ".vscode/tasks.json", ".vscode/launch.json", "tools/render/.vscode/tasks.json",
+                     ".devcontainer", "tools/render/.devcontainer",
+                     ".devcontainer/devcontainer.json", ".devcontainer/python/devcontainer.json",
+                     "tools/render/.devcontainer/devcontainer.json",
+                     ".devcontainer.json", "tools/render/.devcontainer.json"]:
             self.assertFlags([f(path, "modified", added("x"))], needle=path)
 
     def test_removing_or_renaming_away_from_a_denied_path_fails(self):
