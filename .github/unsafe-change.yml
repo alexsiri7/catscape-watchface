@@ -98,9 +98,14 @@ sensitive_path_exempt:
 #    tool config: regexes matched against ADDED lines of files with these
 #    extensions. A file renamed from a path with other rules is matched whole.
 #    A file without an extension is matched whole by its `#!` line's language
-#    (an interpreter that has no rules here counts as sh). Other writes inside
-#    the checkout are the renderers' job and pass: what they change shows in a
-#    PR and is judged by path; paths into .git and tool config are held.
+#    (an interpreter that has no rules here counts as sh). The write patterns
+#    are per-line matches that read only a literal destination in the call
+#    and path-builder shapes they name (plus home-directory lookups and
+#    .git/tool-config paths), and do not evaluate paths or detect other
+#    destinations; any literal starting `/` in a listed path call is held,
+#    even where JS `join` would keep it inside the checkout. Other writes
+#    inside the checkout are the renderers' job and pass: what they change
+#    shows in a PR and is judged by path.
 code_patterns:
   py:
     - '\bsubprocess\b'
@@ -126,7 +131,7 @@ code_patterns:
     - '(?<![\w.])compile\s*\('
     # Outside the checkout, or .git and tool config inside it.
     - '\b(expanduser|expandvars)\b|\bPath\s*\.\s*home\b'
-    - '\b(?:(?:open|save)\s*\((?:(?:(?:[^()]|\([^()]*\))*,)?\s*(?:file|fp)\s*=\s*|\s*)|(?:Path|os\s*\.\s*replace|copy\w*|move|rename|symlink|link)\s*\((?:(?:[^()]|\([^()]*\))*,)?\s*(?:\w+\s*=\s*)?)(?:(?:(?:[^(),]|\([^()]*\))*\.\s*joinpath|(?:(?:os\s*\.\s*path|posixpath|ntpath|path)\s*\.\s*|(?<![\w.]))(?:join|abspath|realpath|normpath)|(?:pathlib\s*\.\s*|(?<![\w.]))Path)\s*\((?:(?:[^()]|\([^()]*\))*,)?\s*){0,2}(?:(?:[^(),]|\([^()]*\))*/\s*)?[rRbBfFuU]{0,2}[''"](/|~|(\.\./){3})'
+    - '\b(?:(?:open|save)\s*+\((?:(?:(?:[^()]|\([^()]*\))*,)?\s*+(?:file|fp)\s*+=\s*+|\s*+)|(?:Path|os\s*+\.\s*+replace|copy\w*|move|rename|symlink|link)\s*+\((?:(?:[^()]|\([^()]*\))*,)?\s*+(?:\w+\s*+=\s*+)?)(?:(?:(?:[^(),]|\([^()]*\))*\.\s*+joinpath|(?:(?:os\s*+\.\s*+path|posixpath|ntpath|path)\s*+\.\s*+|(?<![\w.]))(?:join|abspath|realpath|normpath))\s*+\((?:(?:[^()]|\([^()]*\))*,)?\s*+){0,2}(?:(?:[^(),]|\([^()]*\))*/\s*+)?[rRbBfFuU]{0,2}[''"](/|~|(\.\./){3})'
     - &dotpaths '[''"`/]\.(git|gitconfig|claude|ssh|config|bash\w*|profile|zsh\w*|npmrc)\b'
   js: &js
     - '\bchild_process\b'
@@ -151,7 +156,7 @@ code_patterns:
     - '^(?!\s*//(?!.*(?:[''"`{]|\*/))).*(((?<![\w$.])|\b(globalThis|window|self|global)\s*\.\s*)eval\s*([(),;?]|//|$)|((?<![\w$])Function\s*\(|\bnew\s+Function\b)|(?<![\w$.])(?:require|import)\s*\(\s*(?!(?P<q>[''"])[^''"\\]*(?P=q)\s*[,)]))'
     - '\.\s*constructor\s*\('
     - '\bhomedir\b'
-    - '\b(?:(?:writeFile|appendFile|createWriteStream|open)(?:Sync)?\s*\(|(?:copyFile|cp|rename|symlink|link)(?:Sync)?\s*\((?:(?:[^()]|\([^()]*\))*,)?|screenshot\s*\(\s*\{(?:(?:[^{}()]|\([^()]*\)|\{[^{}]*\})*,)?\s*[''"]?path[''"]?\s*:)\s*(?:(?:(?:(?:path\s*\.\s*)?(?:posix|win32)|path)\s*\.\s*|(?<![\w$.]))(?:join|resolve|normalize)\s*\((?:(?:[^()]|\([^()]*\))*,)?\s*){0,2}[''"`](/|~|(\.\./){3})'
+    - '\b(?:(?:(?:writeFile|appendFile|createWriteStream|open)(?:Sync)?|save)\s*+\(|(?:copyFile|cp|rename|symlink|link)(?:Sync)?\s*+\((?:(?:[^()]|\([^()]*\))*,)?|screenshot\s*+\(\s*+\{(?:(?:[^{}()]|\([^()]*\)|\{[^{}]*\})*,)?\s*+[''"]?path[''"]?\s*+:)\s*+(?:(?:(?:(?:path\s*+\.\s*+)?(?:posix|win32)|path)\s*+\.\s*+|(?<![\w$.]))(?:join|resolve|normalize)\s*+\((?:(?:[^()]|\([^()]*\))*,)?\s*+){0,2}[''"`](/|~|(\.\./){3})'
     - *dotpaths
   mjs: *js
   cjs: *js
