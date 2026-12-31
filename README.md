@@ -45,12 +45,25 @@ Pixel Watch 5.
 ./gradlew assembleDebug        # -> watchface/build/outputs/apk/debug/watchface-debug.apk
 ```
 
-You need JDK 21 and an Android SDK with `platforms;android-37.0`. CI (`.github/workflows/build.yml`) builds the APK,
-checks its merged manifest has `hasCode="false"` and no `uses-permission`/`permission` entries (SEC-14), runs the WFF
-validator (v5) and the memory-footprint evaluator, and uploads the debug APK as an artifact.
+You need JDK 21 and an Android SDK with `platforms;android-37.0`. CI (`.github/workflows/build.yml`) builds the debug
+APK and an unsigned `bundleRelease` (so release-only Gradle dependencies are checked on every PR), checks the APK's
+merged manifest has `hasCode="false"` and no `uses-permission`/`permission` entries (SEC-14), runs the WFF validator
+(v5) and the memory-footprint evaluator, and uploads the debug APK as an artifact.
 
 `./gradlew bundleRelease` works locally too, but without the signing env vars below the bundle is **unsigned**.
 The release build is never signed with the debug key.
+
+Gradle verifies every plugin and dependency checksum against `gradle/verification-metadata.xml` (SHA-256). After
+bumping AGP or another Gradle dependency, regenerate it and add the macOS and Windows `aapt2` jars (Gradle only
+records the host OS's jar):
+
+```sh
+./gradlew --write-verification-metadata sha256 assembleDebug bundleRelease
+```
+
+Download the matching `aapt2-<version>-osx.jar` and `aapt2-<version>-windows.jar` from
+`https://dl.google.com/android/maven2/com/android/tools/build/aapt2/<version>/`, add their `sha256sum` values beside
+the `linux` entry, remove entries for old versions, and review the diff.
 
 ## Regenerating the artwork
 
@@ -115,29 +128,43 @@ password/alias vars are set. `CATSCAPE_VERSION_CODE` sets the versionCode (defau
 
 Every push to `main` that touches what ends up in the AAB (`watchface/`, the Gradle build files and wrapper, or the
 Release workflow itself) runs **Actions → Release** (`.github/workflows/release.yml`) and rolls the build out on
-`wear:internal`; docs-only merges don't. Run it by hand, or push a `v*` tag, for anything else. It:
+`wear:internal`; docs-only merges don't. Run it by hand, or push a `v*` tag, for anything else. It runs three jobs
+so third-party build code never shares a runner with secrets:
 
-1. fetches the upload key from Doppler and builds `bundleRelease` with versionCode = run number + 100
+1. **`bundle`:** fetches the upload key from Doppler and builds `bundleRelease` with versionCode = run number + 100
    (always above the manual versionCode 1);
 2. checks the signature: `jarsigner -verify`, exactly one signature block (`META-INF/UPLOAD.SF`/`.RSA`, as Play
    rejects bundles signed by more than one certificate chain), and the certificate's SHA-256 equals the keystore's;
-3. checks the bundle's merged manifest has `hasCode="false"` and no `uses-permission`/`permission` entries (SEC-14);
-4. extracts `base/res/raw/watchface.xml` from the AAB, checks it is identical to the source and runs the WFF v5
+3. checks the bundle's merged manifest has `hasCode="false"` and no `uses-permission`/`permission` entries (SEC-14),
+   records the AAB's SHA-256, and hands it off as `unvalidated-aab-<run>`;
+4. **`validate` (no secrets):** builds the WFF validator and memory-footprint tools from `google/watchface`, extracts
+   `base/res/raw/watchface.xml` from `unvalidated-aab-<run>`, checks it is identical to the source and runs the WFF v5
    validator on it (the validator only takes XML), then runs the memory-footprint evaluator on the AAB itself
    (it reads bundles directly; it is the check Play runs);
-5. uploads the signed AAB as the `catscape-watchface-release-aab-<run>` artifact;
-6. uploads it to Play on the `wear:internal` track and rolls it out to internal testers (`completed`; other
-   tracks get a **draft**, and the repository variable `PLAY_RELEASE_STATUS` overrides both) (Wear OS form-factor tracks: the app has the Wear OS form factor). A preflight (`tools/play/preflight.py`) first checks the API accepts edits for the app and
-   that the track exists, and says plainly when the app is missing or the service account has no access.
+5. **`publish`:** downloads `unvalidated-aab-<run>`, checks its SHA-256 matches `bundle`'s output, and uploads the
+   signed AAB as the `catscape-watchface-release-aab-<run>` artifact;
+6. installs the hash-locked Play API client (`tools/play/requirements.txt`), fetches the Play credentials from
+   Doppler, runs the preflight (`tools/play/preflight.py`, which checks the API accepts edits for the app and that
+   the track exists, and says plainly when the app is missing or the service account has no access), and uploads the
+   AAB to Play on the `wear:internal` track, rolling it out to internal testers (`completed`; other tracks get a
+   **draft**, and the repository variable `PLAY_RELEASE_STATUS` overrides both) (Wear OS form-factor tracks: the app
+   has the Wear OS form factor).
 
 Manual runs upload by default; untick "Upload to Google Play" to only build the signed AAB, and pick the "Play track"
 (`wear:internal`, `wear:beta` or `wear:production`). Tag pushes upload unless the repository
 variable `PLAY_UPLOAD_ON_TAG` is `false`; the repository variable `PLAY_TRACK` overrides their track. Pushes to
 `main` always upload to `wear:internal`. Promote
 drafts in Play Console. Only the repository owner can start a release by hand or by tag: when anyone else pushes a
-`v*` tag, runs the workflow by hand or re-runs such a run, it fails before building. Pushes to `main` (merged PRs)
-are unaffected.
+`v*` tag, runs the workflow by hand or re-runs such a run (including a single job), it fails before fetching secrets.
+Pushes to `main` (merged PRs) are unaffected.
 
 **Actions → Setup store listing** (`.github/workflows/setup-store-listing.yml`) pushes the listing text, icon,
 feature graphic and Wear OS screenshots from `fastlane/metadata/android/en-GB/` through the API (it replaces the
 existing images). Re-run it after re-rendering the art.
+
+Both Play workflows install `tools/play/requirements.txt` with `--require-hashes --only-binary=:all:` before fetching
+secrets. After changing a pin in `tools/play/requirements.in`, regenerate the lock from `tools/play/`:
+
+```sh
+uv pip compile --generate-hashes --universal --python-version 3.12 requirements.in -o requirements.txt
+```

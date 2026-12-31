@@ -1,9 +1,12 @@
 name: Release
 
-# Builds the Play release: a bundle signed with the upload key from Doppler (shared/watchfaces), checked
-# (signature + upload-key fingerprint, WFF v5 validator, memory footprint), uploaded as an artifact and,
-# only when asked, uploaded to Google Play: rolled out on wear:internal, a draft on other tracks (repository
-# variable PLAY_RELEASE_STATUS overrides it). See README.md "Releasing to Google Play".
+# Builds the Play release in three jobs:
+#   1. bundle   — builds the AAB signed with the upload key from Doppler (shared/watchfaces), checks its signature
+#                 and merged manifest, and hands it over with its SHA-256;
+#   2. validate — runs the third-party google/watchface WFF v5 validator and memory-footprint check with no secrets;
+#   3. publish  — verifies the bundle's SHA-256, uploads the release artifact and, when asked, uploads to Google Play:
+#                 rolled out on wear:internal, a draft on other tracks (repository variable PLAY_RELEASE_STATUS
+#                 overrides it). See README.md "Releasing to Google Play".
 #
 # - Manual run (repository owner only): uploads to Play by default; untick "Upload to Google Play" to only produce
 #   the signed AAB.
@@ -53,11 +56,17 @@ env:
   PLAY_UPLOAD: ${{ (github.event_name == 'workflow_dispatch' && inputs.play_upload) || (github.event_name == 'push' && (github.ref_type == 'branch' || vars.PLAY_UPLOAD_ON_TAG != 'false')) }}
   PLAY_TRACK: ${{ inputs.track || (github.ref_type == 'tag' && vars.PLAY_TRACK) || 'wear:internal' }}
 
+# Third-party code runs in "validate", which has no secrets and whose runner is discarded; the jobs with secrets run
+# only this repo's code, SHA-pinned actions and checksum-verified dependencies (gradle/verification-metadata.xml,
+# tools/play/requirements.txt).
 jobs:
-  release:
-    name: Signed AAB (and Play upload)
+  bundle:
+    name: Signed AAB
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      version-code: ${{ steps.bundle.outputs.version-code }}
+      sha256: ${{ steps.bundle.outputs.sha256 }}
     steps:
       - name: Require the repository owner for tag and manual releases
         # A push to main ships what review merged; a v* tag or a manual run releases whatever it points at, so
@@ -77,17 +86,6 @@ jobs:
 
       - uses: gradle/actions/wrapper-validation@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
 
-      - name: Choose the Play release status
-        # Internal-track releases roll out straight away; other tracks stay drafts to promote in Play Console.
-        # Derived from PLAY_TRACK here because a workflow-level env entry can't read another.
-        env:
-          STATUS_OVERRIDE: ${{ vars.PLAY_RELEASE_STATUS }}
-        run: |
-          if [ -n "$STATUS_OVERRIDE" ]; then status=$STATUS_OVERRIDE
-          elif [ "$PLAY_TRACK" = wear:internal ]; then status=completed
-          else status=draft; fi
-          echo "PLAY_RELEASE_STATUS=$status" >> "$GITHUB_ENV"
-
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -95,16 +93,6 @@ jobs:
 
       - name: Install Android SDK platform 37
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
-
-      - name: Build WFF validator and memory footprint tools (google/watchface, pinned)
-        # Built here, before any secret is in scope: this is third-party Gradle build code we don't control.
-        run: |
-          git init -q "$RUNNER_TEMP/watchface"
-          git -C "$RUNNER_TEMP/watchface" remote add origin https://github.com/google/watchface.git
-          git -C "$RUNNER_TEMP/watchface" fetch -q --depth 1 origin "$WATCHFACE_TOOLS_SHA"
-          git -C "$RUNNER_TEMP/watchface" -c advice.detachedHead=false checkout -q FETCH_HEAD
-          (cd "$RUNNER_TEMP/watchface/third_party/wff" && ./gradlew --no-daemon -q :specification:validator:executable-jar)
-          (cd "$RUNNER_TEMP/watchface/play-validations" && ./gradlew --no-daemon -q :memory-footprint:executable-jar)
 
       - name: Require the Doppler token
         env:
@@ -184,6 +172,53 @@ jobs:
           zip -qj "$dir/manifest.zip" "$dir/AndroidManifest.xml"
           check_manifest_privacy bundle "$dir/manifest.zip"
 
+      - name: Record the version code and checksum for the jobs below
+        id: bundle
+        run: |
+          echo "version-code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$(sha256sum "$AAB" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Only hands the bundle to the jobs below; publish uploads the release artifact once validate passes.
+        with:
+          name: unvalidated-aab-${{ github.run_number }}
+          path: ${{ env.AAB }}
+          if-no-files-found: error
+          retention-days: 30
+
+  validate:
+    name: Validate the bundle (no secrets)
+    needs: bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Android SDK platform 37
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-37.0" "build-tools;37.0.0" > /dev/null
+
+      - name: Build WFF validator and memory footprint tools (google/watchface, pinned)
+        # Third-party Gradle build code we don't control, so this job has no secrets.
+        run: |
+          git init -q "$RUNNER_TEMP/watchface"
+          git -C "$RUNNER_TEMP/watchface" remote add origin https://github.com/google/watchface.git
+          git -C "$RUNNER_TEMP/watchface" fetch -q --depth 1 origin "$WATCHFACE_TOOLS_SHA"
+          git -C "$RUNNER_TEMP/watchface" -c advice.detachedHead=false checkout -q FETCH_HEAD
+          (cd "$RUNNER_TEMP/watchface/third_party/wff" && ./gradlew --no-daemon -q :specification:validator:executable-jar)
+          (cd "$RUNNER_TEMP/watchface/play-validations" && ./gradlew --no-daemon -q :memory-footprint:executable-jar)
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unvalidated-aab-${{ github.run_number }}
+          path: watchface/build/outputs/bundle/release
+
       - name: Validate the bundle's watch face XML (WFF v5)
         # The validator takes XML only, so the watchface.xml is extracted from the AAB (res/raw is stored as is).
         run: |
@@ -201,6 +236,54 @@ jobs:
           java -jar "$RUNNER_TEMP/watchface/play-validations/memory-footprint/build/libs/memory-footprint.jar" \
             --watch-face "$AAB" --schema-version 5 \
             --ambient-limit-mb 10 --active-limit-mb 100 --apply-v1-offload-limitations --estimate-optimization
+
+  publish:
+    name: Release artifact and Play upload
+    needs: [bundle, validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      VERSION_CODE: ${{ needs.bundle.outputs.version-code }}
+    steps:
+      - name: Require the repository owner for tag and manual releases
+        # A push to main ships what review merged; a v* tag or a manual run releases whatever it points at, so
+        # only the owner may start one (SEC-09). triggering_actor covers re-runs. Runs before any secret is in scope.
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          if [ "$ACTOR" != "$OWNER" ] || [ "$TRIGGERING_ACTOR" != "$OWNER" ]; then
+            echo "::error::Only $OWNER can start a release from a v* tag or a manual run (started by $ACTOR, run by $TRIGGERING_ACTOR)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Choose the Play release status
+        # Internal-track releases roll out straight away; other tracks stay drafts to promote in Play Console.
+        # Derived from PLAY_TRACK here because a workflow-level env entry can't read another.
+        env:
+          STATUS_OVERRIDE: ${{ vars.PLAY_RELEASE_STATUS }}
+        run: |
+          if [ -n "$STATUS_OVERRIDE" ]; then status=$STATUS_OVERRIDE
+          elif [ "$PLAY_TRACK" = wear:internal ]; then status=completed
+          else status=draft; fi
+          echo "PLAY_RELEASE_STATUS=$status" >> "$GITHUB_ENV"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unvalidated-aab-${{ github.run_number }}
+          path: watchface/build/outputs/bundle/release
+
+      - name: Check this is the bundle that was signed
+        # The validate job runs third-party code, so don't trust it to have left the artifact alone.
+        env:
+          SHA256: ${{ needs.bundle.outputs.sha256 }}
+        run: echo "$SHA256  $AAB" | sha256sum --check --strict
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -222,13 +305,36 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           [ "$PLAY_UPLOAD" = "true" ] || echo "::notice title=Play upload skipped::Play upload was not requested; the signed AAB is in the artifacts."
 
+      - name: Install the Play API client (hash-locked)
+        # Before any secret is in scope. Wheels only: building an sdist would fetch unlocked build dependencies.
+        if: env.PLAY_UPLOAD == 'true'
+        run: |
+          pip install --quiet --require-hashes --only-binary=:all: -r tools/play/requirements.txt
+
+      - name: Require the Doppler token
+        if: env.PLAY_UPLOAD == 'true'
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: |
+          if [ -z "$DOPPLER_TOKEN" ]; then
+            echo "::error::DOPPLER_TOKEN secret is not set (read-only service token for Doppler shared/watchfaces)."
+            exit 1
+          fi
+
+      - name: Fetch the Play credentials from Doppler
+        if: env.PLAY_UPLOAD == 'true'
+        # Not injected into the environment: each step below maps only the secrets it reads (SEC-04).
+        id: doppler
+        uses: dopplerhq/secrets-fetch-action@451892f16195f9ac360e1a5bcbf0b5fd0e957534 # v2.0.0
+        with:
+          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+          inject-env-vars: false
+
       - name: Check Play will accept the upload
         if: env.PLAY_UPLOAD == 'true'
         env:
           PLAY_SERVICE_ACCOUNT_JSON: ${{ steps.doppler.outputs.PLAY_SERVICE_ACCOUNT_JSON }}
-        run: |
-          pip install --quiet google-api-python-client==2.201.0 google-auth==2.62.1
-          python3 tools/play/preflight.py
+        run: python3 tools/play/preflight.py
 
       - name: Upload to Google Play
         if: env.PLAY_UPLOAD == 'true'
