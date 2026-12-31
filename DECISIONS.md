@@ -96,7 +96,7 @@ and memory check, and art rendered from source. The differences are below.
   ambient 10 MB).
 - CI (`build.yml`) caches Gradle through `setup-java`'s `cache: gradle` and retries each `./gradlew` call up to
   three times (`.github/scripts/retry.sh`), because downloads from services.gradle.org time out now and then (#44).
-  The Release workflow is unchanged: it builds from scratch.
+  The Release workflow has no cache or retries: it builds from scratch.
 - Rendered composites in `docs/screenshots/` (active, each moment mid-play, including stretch and loaf, and ambient) were checked by eye for crisp
   pixels and layout. Since issue #5 they also include `scenes/<weather>.png` (each weather at dawn, day, dusk and
   night) and `scenes/moments_day.png` / `moments_rain.png` / `moments_rain_night.png`, composited from the real layer PNGs and frames.
@@ -256,8 +256,18 @@ and memory check, and art rendered from source. The differences are below.
   reaches testers without a manual step; docs-, tools- and test-only merges don't cut a release. beta and
   production stay manual dispatches or promotions in Play Console. The `release` concurrency group queues runs from
   quick successive merges instead of racing them, and each run's versionCode (run number + 100) is higher.
+- **Job isolation and dependency verification (SEC-04):** the Release workflow runs as three jobs — `bundle` (builds
+  and signs the AAB, checks its signature and manifest, hands it over as `unvalidated-aab-<run>` with its SHA-256),
+  `validate` (no secrets; builds the third-party `google/watchface` tools and runs the WFF validator and memory check),
+  and `publish` (verifies the AAB's SHA-256 against `bundle`'s output, uploads the release artifact and optionally
+  uploads to Play). Separating `validate` onto its own runner keeps unverified third-party build code away from secrets; checking
+  the SHA-256 in `publish` ensures `validate` cannot tamper with the handoff artifact. Jobs with secrets run only this
+  repo's code, SHA-pinned actions, Gradle dependencies verified by SHA-256 (`gradle/verification-metadata.xml`), and
+  hash-locked wheels for the Play client (`tools/play/requirements.txt`, installed with `--require-hashes
+  --only-binary=:all:` before secrets are fetched).
 - **Who can release:** a tag push or a manual run must be started (and re-run) by the repository owner, checked as
-  the job's first step (SEC-09). A tag-protection ruleset isn't available on this private repo's plan, and an
+  the first step of each job that holds secrets (`bundle` and `publish`), so a non-owner cannot re-run `publish`
+  either (SEC-09). A tag-protection ruleset isn't available on this private repo's plan, and an
   `environment:` would make the factory's deploy check expect a deployment for every commit on main. Merges to main
   need no gate: review already happened.
 - **Store art:** square (unmasked) screenshots from the same compositor as `docs/screenshots`, scaled ×2

@@ -102,6 +102,7 @@ class Fails(unittest.TestCase):
                      ".env", "backend/.env.production", "build.rs", "CLAUDE.md", ".archon/workflows/x.yaml",
                      "watchface/build.gradle.kts", "build.gradle.kts", "settings.gradle.kts", "gradle.properties",
                      "gradlew", "gradle/wrapper/gradle-wrapper.properties", "gradle/wrapper/gradle-wrapper.jar",
+                     "gradle/verification-metadata.xml",
                      "watchface/src/main/AndroidManifest.xml", "tools/play/preflight.py", "tools/play/upload_listing.py",
                      "fastlane/metadata/android/en-GB/full_description.txt",
                      "fastlane/metadata/android/en-GB/images/wearScreenshots/1.png", "docs/privacy-policy.md",

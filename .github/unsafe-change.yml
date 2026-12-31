@@ -59,6 +59,7 @@ deny_paths:
 extra_deny_paths:
   - "AndroidManifest.xml"          # permissions, hasCode, the WFF version property (any depth)
   - "gradle/wrapper/*"             # Gradle distribution URL and wrapper jar: code run on every build
+  - "gradle/verification-metadata.xml" # trusted SHA-256 checksums for Gradle and AGP dependencies
   - "tools/play/*"                 # run by the Release and Setup store listing workflows with the Play service account in env
   - "fastlane/*"                   # the public Play store listing (text, icon, screenshots)
   - "docs/privacy-policy.md"       # the published privacy policy and the data-safety claims behind it

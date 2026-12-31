@@ -36,13 +36,19 @@ jobs:
         working-directory: tools/render
         run: node --test
 
+      - name: Install the Play API client (hash-locked)
+        run: |
+          pip install --quiet --require-hashes --only-binary=:all: -r tools/play/requirements.txt
+
       - name: Check the Play scripts
         run: python3 -m unittest discover -s tools/play
 
-      - name: Build debug APK
+      - name: Build debug APK and unsigned release bundle
+        # bundleRelease resolves dependencies assembleDebug does not, so an incomplete
+        # gradle/verification-metadata.xml fails here rather than in a release run.
         run: |
           source .github/scripts/retry.sh
-          retry ./gradlew --no-daemon assembleDebug
+          retry ./gradlew --no-daemon assembleDebug bundleRelease
 
       - name: Check the APK's merged manifest has no code and no permissions
         run: |
