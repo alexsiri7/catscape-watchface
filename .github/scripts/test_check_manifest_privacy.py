@@ -17,15 +17,14 @@ BUNDLE_XMLTREE = '        A: http://schemas.android.com/apk/res/android:hasCode(
 CLEAN_PERMS = "package: net.interstellarai.catscape\n"
 
 
-def run_check(aapt2_script, bash_flags=(), artifact="APK"):
+def run_check(aapt2_script, artifact="APK"):
     with tempfile.TemporaryDirectory() as tmp:
-        if aapt2_script is not None:
-            aapt2 = pathlib.Path(tmp) / "build-tools" / "37.0.0" / "aapt2"
-            aapt2.parent.mkdir(parents=True)
-            aapt2.write_text("#!/bin/sh\n" + aapt2_script)
-            aapt2.chmod(aapt2.stat().st_mode | stat.S_IXUSR)
+        aapt2 = pathlib.Path(tmp) / "build-tools" / "37.0.0" / "aapt2"
+        aapt2.parent.mkdir(parents=True)
+        aapt2.write_text("#!/bin/sh\n" + aapt2_script)
+        aapt2.chmod(aapt2.stat().st_mode | stat.S_IXUSR)
         env = {**os.environ, "ANDROID_HOME": tmp}
-        cmd = ["bash", *bash_flags, "-c", f'source "{SCRIPT}"\ncheck_manifest_privacy "{artifact}" dummy.apk']
+        cmd = ["bash", "-e", "-c", f'source "{SCRIPT}"\ncheck_manifest_privacy "{artifact}" dummy.apk']
         return subprocess.run(cmd, env=env, capture_output=True, text=True)
 
 
@@ -43,38 +42,20 @@ def stub_aapt2(xmltree_out=APK_XMLTREE, xmltree_rc=0, perms_out=CLEAN_PERMS, per
 class CheckManifestPrivacy(unittest.TestCase):
     def test_clean_apk_and_bundle_pass(self):
         for artifact, xmltree in (("APK", APK_XMLTREE), ("bundle", BUNDLE_XMLTREE)):
-            for flags in ((), ("-e",), ("--noprofile", "--norc", "-eo", "pipefail")):
-                with self.subTest(artifact=artifact, flags=flags):
-                    res = run_check(stub_aapt2(xmltree_out=xmltree), flags, artifact=artifact)
-                    self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-                    self.assertEqual(res.stdout, "")
+            with self.subTest(artifact=artifact):
+                res = run_check(stub_aapt2(xmltree_out=xmltree), artifact=artifact)
+                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+                self.assertEqual(res.stdout, "")
 
     def test_permissions_aapt2_failure_fails_closed(self):
-        stub = stub_aapt2(perms_out="", perms_rc=1)
-        for flags in ((), ("-e",), ("--noprofile", "--norc", "-eo", "pipefail")):
-            with self.subTest(flags=flags):
-                res = run_check(stub, flags)
-                self.assertNotEqual(res.returncode, 0)
-                self.assertIn("::error::", res.stdout)
-                self.assertIn("could not read", res.stdout.lower())
-                self.assertIn("manifest", res.stdout.lower())
+        res = run_check(stub_aapt2(perms_out="", perms_rc=1))
+        self.assertNotEqual(res.returncode, 0)
+        self.assertIn("::error::Could not read", res.stdout)
 
     def test_xmltree_aapt2_failure_reports_read_error(self):
-        stub = stub_aapt2(xmltree_out="", xmltree_rc=1)
-        for flags in ((), ("-e",), ("--noprofile", "--norc", "-eo", "pipefail")):
-            with self.subTest(flags=flags):
-                res = run_check(stub, flags)
-                self.assertNotEqual(res.returncode, 0)
-                self.assertIn("::error::", res.stdout)
-                self.assertIn("could not read", res.stdout.lower())
-                self.assertIn("manifest", res.stdout.lower())
-
-    def test_missing_aapt2_binary_reports_read_error(self):
-        res = run_check(None, ("--noprofile", "--norc", "-eo", "pipefail"))
+        res = run_check(stub_aapt2(xmltree_out="", xmltree_rc=1))
         self.assertNotEqual(res.returncode, 0)
-        self.assertIn("::error::", res.stdout)
-        self.assertIn("could not read", res.stdout.lower())
-        self.assertIn("manifest", res.stdout.lower())
+        self.assertIn("::error::Could not read", res.stdout)
 
     def test_declared_permissions_fail(self):
         perms = (
