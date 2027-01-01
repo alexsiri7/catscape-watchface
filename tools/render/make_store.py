@@ -38,8 +38,7 @@ def flatten(src: pathlib.Path, size=None, *, min_square=None) -> Image.Image:
 def save(img: Image.Image, dst: pathlib.Path) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     img.save(dst, optimize=True)
-    label = dst.relative_to(ROOT) if dst.is_relative_to(ROOT) else dst
-    print(f"{label}: {img.size[0]}x{img.size[1]} RGB")
+    print(f"{dst.relative_to(ROOT)}: {img.size[0]}x{img.size[1]} RGB")
 
 
 def main():

@@ -35,13 +35,12 @@ class MakeStore(unittest.TestCase):
             write_png(p, (384, 384), color, mode="RGB")
             self.existing[p.name] = p.read_bytes()
 
-    def run_main(self) -> str:
-        out = io.StringIO()
-        with mock.patch.object(make_store, "SRC", self.src), \
+    def run_main(self) -> None:
+        with mock.patch.object(make_store, "ROOT", self.dst.parent), \
+                mock.patch.object(make_store, "SRC", self.src), \
                 mock.patch.object(make_store, "DST", self.dst), \
-                contextlib.redirect_stdout(out):
+                contextlib.redirect_stdout(io.StringIO()):
             make_store.main()
-        return out.getvalue()
 
     def snapshot_shots(self) -> dict[str, bytes]:
         return {p.name: p.read_bytes() for p in sorted(self.shots.glob("*.png"))}
