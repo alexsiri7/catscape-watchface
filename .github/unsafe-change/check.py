@@ -306,14 +306,12 @@ _SQL_IDENT = re.compile(r"[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_$\u0080-\U0010fff
 _SQL_DOLLAR_TAG = re.compile(r"\$(?:[A-Za-z_\u0080-\U0010ffff][A-Za-z0-9_\u0080-\U0010ffff]*)?\$")
 
 # What follows an opening quote, through the closing one.
-# Lookaheads stop backtracking from splitting an escaped quote pair or a comment line.
+# (?!') stops backtracking from splitting an escaped '' pair in an unclosed string.
 _SQL_STRING = re.compile(r"[^']*(?:''[^']*)*'(?!')")
 _SQL_ESCAPE_STRING = re.compile(r"[^'\\]*(?:(?:\\.|'')[^'\\]*)*'(?!')", re.S)
-_SQL_DELIMITED = re.compile(r'[^"]*(?:""[^"]*)*"(?!")')
 _SQL_LINE_COMMENT = re.compile(r"--[^\n\r]*")
-# A newline-separated string continuation, through its opening quote.
-_SQL_CONTINUE = re.compile(
-    r"(?:[ \t\f\v]|--[^\n\r]*(?![^\n\r]))*[\n\r](?:[ \t\f\v\n\r]|--[^\n\r]*(?![^\n\r]))*'")
+# A newline-separated string continuation (each line ending before the opening quote).
+_SQL_CONTINUE = re.compile(r"(?:[ \t\f\v]*(?:--[^\n\r]*)?[\n\r])+[ \t\f\v]*'")
 
 
 def _sql_code(text: str) -> str:
@@ -341,12 +339,12 @@ def _sql_code(text: str) -> str:
             out.append("''")
             i = m.end()
         elif ch == '"':
-            m = _SQL_DELIMITED.match(text, i + 1)
-            if not m:
+            close = text.find('"', i + 1)
+            if close < 0:
                 out.append(text[i:])
                 break
-            out.append(text[i:m.end()])
-            i = m.end()
+            out.append(text[i:close + 1])
+            i = close + 1
         elif ch == "$" and (m := _SQL_DOLLAR_TAG.match(text, i)):
             tag = m.group(0)
             close = text.find(tag, m.end())
@@ -366,25 +364,35 @@ def _sql_code(text: str) -> str:
     return "".join(out)
 
 
+def _sql_code_simple(text: str) -> str:
+    """Plain '...' and -- stripping only, unaffected by stray \", $tag$ or E'."""
+    text = re.sub(r"'(?:[^']|'')*'", "''", text)
+    return re.sub(r"--[^\n]*", "", text)
+
+
 _QUALIFIED = re.compile(
     r"\b(FROM|JOIN|INTO|UPDATE|TABLE|REFERENCES|ON)\s+(?:ONLY\s+)?(?:IF\s+(?:NOT\s+)?EXISTS\s+)?"
     r"\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*\.\s*\"?[A-Za-z_]", re.I)
 
 
 def sql_problems(path: str, added: list[str], mig: dict) -> list[str]:
-    code = _sql_code("\n".join(added))
+    raw = "\n".join(added)
+    # Check both readings so stray delimiters in comments, host code, or partial
+    # hunks cannot make the PostgreSQL lexer hide a statement plain stripping reports.
+    readings = (_sql_code(raw), _sql_code_simple(raw))
     problems = []
     for pat in mig.get("deny_sql", []):
-        m = re.search(pat, code, re.I)
+        m = next((m for code in readings if (m := re.search(pat, code, re.I))), None)
         if m:
             problems.append("%s: migration does more than app-schema changes (%s)" % (path, m.group(0).strip()))
     app = {s.lower() for s in mig.get("app_schemas", [])}
     foreign = {s.lower() for s in mig.get("foreign_schemas", [])}
     bad = set()
-    for kw, schema in _QUALIFIED.findall(code):
-        s = schema.lower()
-        if s in foreign or (kw.upper() != "ON" and app and s not in app):
-            bad.add(s)
+    for code in readings:
+        for kw, schema in _QUALIFIED.findall(code):
+            s = schema.lower()
+            if s in foreign or (kw.upper() != "ON" and app and s not in app):
+                bad.add(s)
     if bad:
         problems.append("%s: migration touches schema(s) outside %s: %s" % (
             path, "/".join(sorted(app)) or "the app's", ", ".join(sorted(bad))))

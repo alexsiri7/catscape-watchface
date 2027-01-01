@@ -512,14 +512,15 @@ class Fails(unittest.TestCase):
             [r"SELECT E'\''; INSERT INTO public.users (id) VALUES (1); SELECT 'z';"],
             [r"SELECT E'a'", r"'\''; GRANT ALL ON x TO y; SELECT 'z';"],
             [r"SELECT E'a'", "'b'", r"'\''; GRANT ALL ON x TO y; SELECT 'z';"],
-            [r"SELECT E'a' -- comment", "-- keep going", r"'\''; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT E'a' -- comment", "  -- keep going", r"  '\''; GRANT ALL ON x TO y; SELECT 'z';"],
+            ["INSERT INTO events.t VALUES (E'a'", "-- the owner's note", ");", "GRANT ALL ON x TO y;", "SELECT 'z';"],
             [r"SELECT '\'; GRANT ALL ON x TO y; SELECT 'z';"],
-            [r"SELECT CASE WHEN TRUE THEN 'a' ELSE'\' END; GRANT ALL ON x TO y; SELECT 'z';"],
+            [r"SELECT $$'$$, CASE WHEN TRUE THEN 'a' ELSE'\' END; GRANT ALL ON x TO y; SELECT 'z';"],
             # Dollar-quoted literals (anonymous, tagged, case-sensitive, nested, and code inside bodies)
             ["SELECT $$'$$; GRANT ALL ON x TO y; SELECT 'z';"],
             ["SELECT $tag$'$tag$; GRANT ALL ON x TO y; SELECT 'z';"],
-            ["SELECT $Tag$'$tag$'$Tag$; GRANT ALL ON x TO y; SELECT 'z';"],
-            ["SELECT 1 AS a$t$; SELECT '$t$ x'; GRANT ALL ON x TO y; SELECT 'z';"],
+            ["SELECT $Tag$$tag$'$Tag$; GRANT ALL ON x TO y; SELECT 'z';"],
+            ["SELECT $$'$$ AS a$t$; SELECT '$t$ x'; GRANT ALL ON x TO y; SELECT 'z';"],
             ["SELECT $$'$$; INSERT INTO public.users (id) VALUES (1); SELECT 'z';"],
             ["SELECT $$--$$; GRANT ALL ON x TO y;"],
             ['SELECT $$"$$; GRANT ALL ON x TO y; SELECT $$"$$;'],
@@ -532,7 +533,7 @@ class Fails(unittest.TestCase):
             ["SELECT '--'; GRANT ALL ON x TO y;"],
             ["SELECT '$$'; GRANT ALL ON x TO y; SELECT '$$';"],
             ['SELECT 1 AS "a\'b"; GRANT ALL ON x TO y; SELECT \'z\';'],
-            ['INSERT INTO "public"."users" (id) VALUES (1);'],
+            [r'''SELECT E'\''; INSERT INTO "public"."users" (id) VALUES (1); SELECT 'z';'''],
             # Unclosed delimiters fail closed
             ["SELECT $$'", "GRANT ALL ON x TO y;", "SELECT 'z';"],
             ["SELECT 'unclosed; GRANT ALL ON x TO y;"],
@@ -555,16 +556,31 @@ class Fails(unittest.TestCase):
             with self.subTest(path=path, lines=lines):
                 self.assertFlags([f(path, patch=added(*lines))], needle="migration")
 
+    def test_stray_delimiters_cannot_hide_denied_statements(self):
+        for path, lines in [
+            ("migrations/2026_x.sql", ['/* 5" screens */', 'SELECT \'a"b\';', "GRANT ALL ON x TO y;", "SELECT 'z';"]),
+            ("migrations/2026_x.sql", ["/* costs $$ */", "SELECT '$$';", "GRANT ALL ON x TO y;", "SELECT 'z';"]),
+            ("migrations/2026_x.sql", [r"/* not E'\' */", "GRANT ALL ON x TO y;", "SELECT 'z';"]),
+            ("migrations/2026_x.sql", ["END; $$;", "SELECT '$$';", "GRANT ALL ON x TO y;", "SELECT 'z';"]),
+            ("migrations/2026_x.sql", ['foo"', 'SELECT \'a"b\';', "GRANT ALL ON x TO y;", "SELECT 'z';"]),
+            ("migrations/2026_x.sql", ['/* 5" screens */', 'SELECT \'a"b\';', "INSERT INTO public.users (id) VALUES (1);", "SELECT 'z';"]),
+            ("backend/alembic/versions/abc.py", ['# 5" screens', 'x = \'a"b\'', 'run("GRANT ALL ON x TO y")', "z = 'z'"]),
+            ("backend/alembic/versions/abc.py", ["# costs $$", "x = '$$'", 'run("GRANT ALL ON x TO y")', "z = 'z'"]),
+            ("backend/alembic/versions/abc.py", [r"# not E'\'", 'run("GRANT ALL ON x TO y")', "z = 'z'"]),
+        ]:
+            with self.subTest(path=path, lines=lines):
+                self.assertFlags([f(path, patch=added(*lines))], needle="migration")
+
     def test_denied_sql_words_in_literals_and_comments_still_pass(self):
         sql = added(
             "-- We never GRANT or REVOKE anything here.",
-            r"SELECT E'don\'t GRANT or EXECUTE anything', E'don''t REVOKE', E'\\';",
+            r"SELECT 'don''t GRANT or EXECUTE anything', E'don''t REVOKE', E'\\';",
             r"SELECT E'line 1\n'",
-            r"       'don\'t REVOKE anything';",
-            "SELECT $$'$$ || 'GRANT ALL ON public.users TO anon';",
+            r"       'don''t REVOKE anything';",
+            "SELECT $$ok$$ || 'GRANT ALL ON public.users TO anon';",
             "CREATE FUNCTION events.f(a text) RETURNS text LANGUAGE sql AS $body$",
             "  -- We never GRANT anything here.",
-            r"  SELECT $1 || E'don\'t GRANT anything' || 'don''t EXECUTE';",
+            "  SELECT $1 || E'don''t GRANT anything' || 'don''t EXECUTE';",
             "$body$;",
         )
         self.assertEqual(ev([f("migrations/2026_x.sql", patch=sql)]), [])
