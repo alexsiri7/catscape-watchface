@@ -43,6 +43,7 @@ class FakePlay:
     def __init__(self, fail_upload=None):
         self.images_now = {k: ["old.png"] for k in ("icon", "featureGraphic", "wearScreenshots")}
         self.listing, self.committed, self.fail_upload = None, None, fail_upload
+        self.edit_opened = False
 
     def edits(self):
         return self
@@ -89,7 +90,12 @@ class ListingUpload(unittest.TestCase):
         module = load("en-GB")
         module.BASE, module.IMAGES = self.base, self.base / "images"
         module.build_service = lambda raw: play
-        module.open_edit = lambda svc, pkg, message: {"id": "edit1"}
+
+        def open_edit(svc, pkg, message):
+            play.edit_opened = True
+            return {"id": "edit1"}
+
+        module.open_edit = open_edit
         module.command_text = str
         module.MediaFileUpload = lambda path, mimetype: path
         with mock.patch.dict(os.environ, {"PLAY_SERVICE_ACCOUNT_JSON": "{}"}), \
@@ -130,6 +136,25 @@ class ListingUpload(unittest.TestCase):
         with self.assertRaises(OSError):
             self.upload(play)
         self.assertIsNone(play.committed)
+
+    def test_missing_screenshots_stop_before_opening_an_edit(self):
+        shots_dir = self.base / "images" / "wearScreenshots"
+        for case, remove_dir in (("empty", False), ("missing", True)):
+            with self.subTest(case=case):
+                for p in shots_dir.glob("*.png"):
+                    p.unlink()
+                if remove_dir:
+                    shots_dir.rmdir()
+                play = FakePlay()
+                with self.assertRaises(SystemExit) as raised:
+                    self.upload(play)
+                self.assertIsInstance(raised.exception.code, str)
+                self.assertIn("wearScreenshots", raised.exception.code)
+                self.assertFalse(play.edit_opened)
+                self.assertIsNone(play.listing)
+                self.assertIsNone(play.committed)
+                self.assertEqual(play.images_now,
+                                 {k: ["old.png"] for k in ("icon", "featureGraphic", "wearScreenshots")})
 
 
 class ListingLanguage(unittest.TestCase):

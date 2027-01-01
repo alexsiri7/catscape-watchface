@@ -37,6 +37,8 @@ def main() -> None:
         if len(listing[key]) > limit:
             sys.exit(f"{key} is {len(listing[key])} characters; Play allows {limit}")
     shots = sorted(IMAGES.glob("wearScreenshots/*.png"), key=lambda p: int(p.stem))
+    if not shots:
+        sys.exit(f"No Wear OS screenshots found matching {IMAGES / 'wearScreenshots' / '*.png'}")
 
     svc = build_service(os.environ["PLAY_SERVICE_ACCOUNT_JSON"])
     eid = open_edit(svc, PKG, f"Play says package {PKG} was not found: create the app in Play Console and do the "
