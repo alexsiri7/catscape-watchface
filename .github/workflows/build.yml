@@ -43,6 +43,9 @@ jobs:
       - name: Check the Play scripts
         run: python3 -m unittest discover -s tools/play
 
+      - name: Check the manifest-privacy script
+        run: python3 -m unittest discover -s .github/scripts
+
       - name: Build debug APK and unsigned release bundle
         # bundleRelease resolves dependencies assembleDebug does not, so an incomplete
         # gradle/verification-metadata.xml fails here rather than in a release run.
