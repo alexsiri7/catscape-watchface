@@ -3,6 +3,7 @@
 import contextlib
 import io
 import os
+import time
 import unittest
 import urllib.error
 from unittest import mock
@@ -551,11 +552,14 @@ class Fails(unittest.TestCase):
         self.assertFlags([f("migrations/1.sql", patch=added("/*! GRANT ALL ON x TO y */;"))], needle="migration does")
 
     def test_many_escape_strings_on_one_line_are_read_in_linear_time(self):
-        # Quadratic reading takes minutes here, long enough for the job to be killed before `hold`.
-        text = "E'a' -- " * 250_000
+        # A check that outlasts its job is killed before it can apply `hold`. Linear
+        # reading takes well under 1 s here, quadratic over 10 s.
+        text = "E'a' -- " * 60_000
         for path in ("migrations/1.sql", "migrations/1.js"):
             with self.subTest(path=path):
+                start = time.process_time()
                 self.assertEqual(ev([f(path, patch=added(text))]), [])
+                self.assertLess(time.process_time() - start, 5)
 
     def test_a_line_separator_does_not_end_a_sql_comment(self):
         self.assertFlags([f("migrations/1.sql", patch=added("-- a\u2028'", *self.HIDDEN))], needle="migration does")
@@ -584,6 +588,15 @@ class Fails(unittest.TestCase):
                            "-PERFORM 1;", "-PERFORM 2;", "-PERFORM 3;", "-PERFORM 4;", *("+" + l for l in new)])
         self.assertFlags([f("migrations/1.sql", "modified", patch)],
                          {("migrations/1.sql", "head"): "\n".join(head)}, "migration does")
+
+    def test_an_added_line_after_unchanged_multi_line_text_is_the_one_judged(self):
+        new = "SELECT $$'$$; " + " ".join(self.HIDDEN)
+        for unchanged in [["SELECT 'a", "b';"], ["-- don't", "SELECT 'a';"], ["/* a", "b */"]]:
+            head = [*unchanged, new, "SELECT 1;", "SELECT 2;"]
+            for path in ("migrations/1.sql", "migrations/1.js"):
+                with self.subTest(path=path, unchanged=unchanged):
+                    self.assertFlags([f(path, "modified", "@@ -2,0 +3 @@\n+" + new)],
+                                     {(path, "head"): "\n".join(head)}, "migration does")
 
     def test_comments_and_literals_in_sql_files_are_ignored(self):
         self.assertEqual(ev([f("migrations/1.sql", patch=added(

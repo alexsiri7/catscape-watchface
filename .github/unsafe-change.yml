@@ -216,7 +216,11 @@ migrations:
   # UPDATE/TABLE/REFERENCES (a table, not a column) in any other schema
   # fails; after ON, only a foreign schema below fails (ON is also a join
   # condition). Empty app_schemas: only the foreign schemas are checked.
-  # `--` comments and string literals are ignored; `/* */` comments are not.
+  # Ordinary '...' literals and `--` comments are ignored, but a word in any of
+  # these can still fail: a /* */ comment, a dollar-quoted body (read as code),
+  # an E'...' string containing \', and a literal or comment after a stray
+  # apostrophe (/* don't */), because quotes are also paired without regard to
+  # what they are in.
   # A migration that is not a .sql file holds SQL in another language's strings,
   # where quoting cannot be read exactly. So every line it adds is checked,
   # comments and literals included, from the first dollar-quote tag ($$, $tag$)
