@@ -522,9 +522,40 @@ class Fails(unittest.TestCase):
                     self.assertFlags([f(path, patch=added(*lines, *self.HIDDEN))], needle="migration does")
 
     def test_an_escape_string_in_host_language_spelling_cannot_hide_a_statement(self):
-        for lines in [[r"q = `SELECT E'\\'';"], ["# costs $$", r"q = `SELECT E'\\'';"]]:
+        for lines in [
+            [r"q = `SELECT E'\\'';"],
+            ["# costs $$", r"q = `SELECT E'\\'';"],
+            [r"""q = "SELECT\nE'\\'';" + `"""],
+            [r"""q = "SELECT E'a'\n'\\'';" + `"""],
+            [r"""q = "SELECT E'a'\n" +""", r"""  "'\\'';" + `"""],
+            [r"""q = "SELECT E\'\\\'\';" + `"""],
+        ]:
             with self.subTest(lines=lines):
                 self.assertFlags([f("migrations/1.js", patch=added(*lines, *self.HIDDEN))], needle="migration does")
+
+    def test_dollar_quoting_in_host_language_spelling_cannot_hide_a_statement(self):
+        for quoted in [r"\$\$'\$\$", r"\$a\$'\$a\$", "$$--$$", "$a$--$a$"]:
+            with self.subTest(quoted=quoted):
+                self.assertFlags([f("migrations/1.php", patch=added('$q = "SELECT %s; %s' % (quoted, " ".join(self.HIDDEN))))],
+                                 needle="migration does")
+
+    def test_a_statement_in_a_dollar_quoted_body_is_reported(self):
+        self.assertFlags([f("migrations/1.sql", patch=added(r"DO $$ BEGIN PERFORM E'\'';", *self.HIDDEN, "END $$;"))],
+                         needle="migration does")
+
+    def test_an_escape_string_does_not_continue_on_the_same_line(self):
+        self.assertFlags([f("migrations/1.sql", patch=added(r"SELECT $$'$$, E'a' '\'; " + " ".join(self.HIDDEN)))],
+                         needle="migration does")
+
+    def test_a_statement_only_the_plain_reading_finds_is_reported(self):
+        self.assertFlags([f("migrations/1.sql", patch=added("/*! GRANT ALL ON x TO y */;"))], needle="migration does")
+
+    def test_many_escape_strings_on_one_line_are_read_in_linear_time(self):
+        # Quadratic reading takes minutes here, long enough for the job to be killed before `hold`.
+        text = "E'a' -- " * 250_000
+        for path in ("migrations/1.sql", "migrations/1.js"):
+            with self.subTest(path=path):
+                self.assertEqual(ev([f(path, patch=added(text))]), [])
 
     def test_a_line_separator_does_not_end_a_sql_comment(self):
         self.assertFlags([f("migrations/1.sql", patch=added("-- a\u2028'", *self.HIDDEN))], needle="migration does")
@@ -538,6 +569,21 @@ class Fails(unittest.TestCase):
             with self.subTest(new=new):
                 self.assertFlags([f("migrations/1.sql", "modified", patch)],
                                  {("migrations/1.sql", "head"): "\n".join(unchanged + new)}, "migration does")
+
+    def test_a_hunk_after_unchanged_dollar_quoting_cannot_hide_a_statement_in_a_host_language(self):
+        head = ["q = `SELECT $$ it", "'s", "$$;", *self.HIDDEN, "`"]
+        patch = "@@ -2 +2,4 @@\n+'s\n $$;\n" + "\n".join("+" + l for l in self.HIDDEN)
+        self.assertFlags([f("migrations/1.js", "modified", patch)],
+                         {("migrations/1.js", "head"): "\n".join(head)}, "migration does")
+
+    def test_the_added_lines_of_a_modified_sql_migration_are_found_across_hunks(self):
+        new = [r"PERFORM E'\''; END; $$;", "SELECT '$$';", *self.HIDDEN]
+        head = ["SELECT 1;", "/* a", "long", "header */", "SELECT 'two", "lines';", "DO $$", "BEGIN", *new,
+                "SELECT 2;", "SELECT 3;", "SELECT 4;", "SELECT 5;", "SELECT 6;", "SELECT 7;"]
+        patch = "\n".join(["@@ -0,0 +1 @@", "+SELECT 1;", "@@ -7,5 +8,%d @@ DO $$" % (1 + len(new)), " BEGIN",
+                           "-PERFORM 1;", "-PERFORM 2;", "-PERFORM 3;", "-PERFORM 4;", *("+" + l for l in new)])
+        self.assertFlags([f("migrations/1.sql", "modified", patch)],
+                         {("migrations/1.sql", "head"): "\n".join(head)}, "migration does")
 
     def test_comments_and_literals_in_sql_files_are_ignored(self):
         self.assertEqual(ev([f("migrations/1.sql", patch=added(
