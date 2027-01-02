@@ -216,7 +216,23 @@ migrations:
   # UPDATE/TABLE/REFERENCES (a table, not a column) in any other schema
   # fails; after ON, only a foreign schema below fails (ON is also a join
   # condition). Empty app_schemas: only the foreign schemas are checked.
-  # Comments and string literals are ignored.
+  # A .sql file is read twice, and its added lines fail on a match in either:
+  #   1. the added lines alone, without `--` comments and whatever sits between
+  #      two ' quotes;
+  #   2. the whole file by PostgreSQL's quoting rules, without comments and
+  #      literals. A dollar-quoted body is read as code, and from a delimiter
+  #      that never closes everything is kept.
+  # So a word in a comment or literal is ignored only if both readings drop it.
+  # The first knows no other comments or quoting, and no line the change did not
+  # add, so it can keep text that is in one: for example a /* */ comment, an
+  # E'...' string containing \', text after a stray apostrophe (/* don't */), or
+  # text in or after a comment or literal that is only partly on added lines.
+  # A migration that is not a .sql file holds SQL in another language's strings,
+  # where quoting cannot be read exactly. So its second reading keeps all text,
+  # comments and literals included, from the file's first dollar-quote tag ($$,
+  # $tag$) or first E' with a \' anywhere after it. A word's last e counts as
+  # that E: 'done' followed later by \' does too. Before that point it pairs
+  # quotes as the first reading does.
   app_schemas: []   # no database: only the well-known foreign schemas are checked
   foreign_schemas: [public, auth, storage, extensions, pg_catalog, information_schema, vault, realtime, supabase_functions, cron, net, pgsodium, graphql, pg_temp]
   deny_sql:
