@@ -133,6 +133,20 @@ def _patch_added(patch: str | None) -> list[str]:
     return [c for l in (patch or "").split("\n") if l.startswith("+") for c in _code_lines(l[1:])]
 
 
+def _added_numbers(patch: str) -> list[int]:
+    """The added lines' numbers in the new file."""
+    numbers, n = [], 0
+    for line in patch.split("\n"):
+        if m := re.match(r"@@ -\S+ \+(\d+)", line):
+            n = int(m[1])
+        elif line.startswith("+"):
+            numbers.append(n)
+            n += 1
+        elif line.startswith(" "):
+            n += 1
+    return numbers
+
+
 # ── dependencies ─────────────────────────────────────────────────────────────
 
 
@@ -302,7 +316,68 @@ def dependency_problems(path: str, base_text: str | None, head_text: str | None)
 # ── SQL ──────────────────────────────────────────────────────────────────────
 
 
+_SQL_TAG = r"\$(?:[A-Za-z_\x80-\U0010ffff][A-Za-z0-9_\x80-\U0010ffff]*)?\$"
+# The possessive quantifiers keep an unclosed literal from backtracking into a false close.
+_SQL_TOKEN = re.compile(r"""
+    (?P<comment> --[^\n\r]* )
+  | (?P<block> /\* )
+  | (?P<literal> [eE]' (?: [^'\\] | \\. | '(?:[ \t\n\r\f\v]|--[^\n\r]*[\n\r])*+' )*+ '
+               | ' (?: [^'] | '' )*+ ' )
+  | (?P<name> "[^"]*" | [A-Za-z_\x80-\U0010ffff][A-Za-z0-9_$\x80-\U0010ffff]* )
+  | (?P<tag> %s ) (?P<body> .*? ) (?P=tag)
+  | (?P<unclosed> ['"] | %s )
+""" % (_SQL_TAG, _SQL_TAG), re.S | re.X)
+_SQL_BLOCK_EDGE = re.compile(r"/\*|\*/")
+
+
+def _block_comment_end(text: str, pos: int) -> int | None:
+    """Where the block comment whose body starts at pos ends (they nest); None if never."""
+    depth = 1
+    for edge in _SQL_BLOCK_EDGE.finditer(text, pos):
+        depth += 1 if edge[0] == "/*" else -1
+        if not depth:
+            return edge.end()
+    return None
+
+
 def _sql_code(text: str) -> str:
+    """A whole PostgreSQL file with comments and literals blanked, on the same
+    lines. A dollar-quoted body is usually code, so it is read the same way.
+    From a delimiter that is never closed, the text is kept."""
+    out, pos = [], 0
+    while m := _SQL_TOKEN.search(text, pos):
+        out.append(text[pos:m.start()])
+        end = _block_comment_end(text, m.end()) if m["block"] else m.end()
+        if m["unclosed"] or end is None:
+            return "".join(out) + text[m.start():]
+        if m["name"]:
+            out.append(m[0])
+        elif m["tag"]:
+            out.append(" " + _sql_code(m["body"]) + " ")
+        else:
+            out.append(("''" if m["literal"] else " ") + "\n" * text.count("\n", m.start(), end))
+        pos = end
+    return "".join(out) + text[pos:]
+
+
+_MISPAIRED_ESCAPE = re.compile(
+    r"(?<![\w$])E'(?:[^'\\]|\\(?!')|'(?:\s|--[^\n]*\n)*+')*+\\'", re.I)
+
+
+def _unsure_sql(text: str) -> str:
+    """SQL in another language's strings: _plain_sql() up to the first E'...'
+    escape or dollar quoting that shifts how it pairs quotes, and all of the
+    text from there."""
+    escape = _MISPAIRED_ESCAPE.search(text)
+    start = escape.start() if escape else len(text)
+    tag_ends = [m.end() for m in re.finditer(_SQL_TAG, text)]
+    if tag_ends:
+        pieces = zip([0] + tag_ends, tag_ends + [len(text)])
+        start = min(start, next((a for a, b in pieces if text.count("'", a, b) % 2), start))
+    return _plain_sql(text[:start]) + text[start:]
+
+
+def _plain_sql(text: str) -> str:
     """SQL with -- comments removed and '...' literals replaced by ''."""
     text = re.sub(r"'(?:[^']|'')*'", "''", text)
     return re.sub(r"--[^\n]*", "", text)
@@ -313,17 +388,17 @@ _QUALIFIED = re.compile(
     r"\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s*\.\s*\"?[A-Za-z_]", re.I)
 
 
-def sql_problems(path: str, added: list[str], mig: dict) -> list[str]:
-    code = _sql_code("\n".join(added))
+def sql_problems(path: str, readings: list[str], mig: dict) -> list[str]:
+    """What the added SQL does beyond app-schema changes in any of its readings."""
     problems = []
     for pat in mig.get("deny_sql", []):
-        m = re.search(pat, code, re.I)
+        m = next((m for code in readings if (m := re.search(pat, code, re.I))), None)
         if m:
             problems.append("%s: migration does more than app-schema changes (%s)" % (path, m.group(0).strip()))
     app = {s.lower() for s in mig.get("app_schemas", [])}
     foreign = {s.lower() for s in mig.get("foreign_schemas", [])}
     bad = set()
-    for kw, schema in _QUALIFIED.findall(code):
+    for kw, schema in (q for code in readings for q in _QUALIFIED.findall(code)):
         s = schema.lower()
         if s in foreign or (kw.upper() != "ON" and app and s not in app):
             bad.add(s)
@@ -366,13 +441,37 @@ def _added_lines(f: dict, path: str, status: str, get, whole: bool) -> tuple[lis
         return _patch_added(f["patch"]), None
     if status == "renamed" and not f.get("changes") and not whole:
         return [], None  # a pure rename adds no lines
+    text, problem = _head_text(path, get)
+    return ([], problem) if text is None else (_code_lines(text), None)
+
+
+def _head_text(path: str, get) -> tuple[str | None, str | None]:
+    """(the file at the PR's head, problem): one of them is None."""
     try:
         text = get(path, "head")
     except Exception as e:  # noqa: BLE001
-        return [], "%s: no diff and could not read the file (%s)" % (path, e)
-    if text is None:
-        return [], "%s: no such file at the PR's head" % path
-    return _code_lines(text), None
+        return None, "%s: could not read the file (%s)" % (path, e)
+    return text, None if text is not None else "%s: no such file at the PR's head" % path
+
+
+def _migration_problems(f: dict, path: str, status: str, get, whole: bool, added: list[str], mig: dict) -> list[str]:
+    if not added:
+        return []
+    text = "\n".join(added)
+    if _extension(path) != "sql":
+        return sql_problems(path, [_plain_sql(text), _unsure_sql(text)], mig)
+    # A hunk can start inside a comment or literal: read the whole file, judge the added lines.
+    patch = f.get("patch")
+    if status == "added" and patch is not None:
+        head = "\n".join(l[1:] for l in patch.split("\n") if l.startswith("+"))
+    else:
+        head, problem = _head_text(path, get)
+        if head is None:
+            return [problem]
+    lines = _sql_code(head).split("\n")
+    if patch is not None and status != "added" and not whole:
+        lines = [lines[n - 1] for n in _added_numbers(patch)]
+    return sql_problems(path, [_plain_sql(text), "\n".join(lines)], mig)
 
 
 def _extension(path: str) -> str:
@@ -438,7 +537,7 @@ def _file_problems(f: dict, rules: Rules, get) -> list[str]:
         patterns = rules.code_patterns.get("sh") or []
     problems = [p for p in [_code_pattern_problem(path, added, patterns)] if p]
     if is_mig:
-        problems += sql_problems(path, added, rules.migrations)
+        problems += _migration_problems(f, path, status, get, whole, added, rules.migrations)
     return problems
 
 
@@ -449,9 +548,9 @@ def evaluate(files: list[dict], policy: dict, fetch=None) -> list[str]:
     compare API returns them. fetch(path, "base"|"head") returns the
     file's text at that side of the PR, or None if it does not exist there;
     it is called for dependency manifests, for files a pattern must scan
-    whose patch the API left out, and for files read whole: those without an
-    extension, and those renamed from a path judged by other rules. It may
-    raise: that fails closed.
+    whose patch the API left out, for .sql migrations that are not new, and for
+    files read whole: those without an extension, and those renamed from a path
+    judged by other rules. It may raise: that fails closed.
     """
     rules = _rules(policy)
 

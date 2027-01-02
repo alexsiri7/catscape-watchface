@@ -503,6 +503,58 @@ class Fails(unittest.TestCase):
     def test_python_migrations_are_checked_too(self):
         self.assertFlags([f("backend/alembic/versions/abc.py", patch=added("op.execute('GRANT ALL ON x TO y')"))], needle="migration")
 
+    # The literal gives a quote left open before the GRANT something to pair with.
+    HIDDEN = ("GRANT ALL ON x TO y;", "SELECT 'z';")
+
+    def test_escape_strings_and_dollar_quoting_cannot_hide_a_statement(self):
+        for lines in [
+            [r"SELECT E'\'';"],
+            ["SELECT $$'$$;"],
+            ["SELECT $a$'$a$;"],
+            ["SELECT E'a'", r"'\'';"],
+            [r"SELECT E'\'';", "/* costs $$ */", "SELECT '$$';"],
+            ["SELECT $a$'$a$;", "/* costs $$ */", "SELECT '$$';"],
+            [r"SELECT E'\'';", '/* 5" screens */', "SELECT 'a\"b';"],
+            ["/* $$ */", "SELECT $$'$$;"],
+        ]:
+            for path in ("migrations/1.sql", "migrations/1.js"):
+                with self.subTest(path=path, lines=lines):
+                    self.assertFlags([f(path, patch=added(*lines, *self.HIDDEN))], needle="migration does")
+
+    def test_an_escape_string_in_host_language_spelling_cannot_hide_a_statement(self):
+        for lines in [[r"q = `SELECT E'\\'';"], ["# costs $$", r"q = `SELECT E'\\'';"]]:
+            with self.subTest(lines=lines):
+                self.assertFlags([f("migrations/1.js", patch=added(*lines, *self.HIDDEN))], needle="migration does")
+
+    def test_a_line_separator_does_not_end_a_sql_comment(self):
+        self.assertFlags([f("migrations/1.sql", patch=added("-- a\u2028'", *self.HIDDEN))], needle="migration does")
+
+    def test_a_hunk_starting_inside_a_dollar_quoted_body_cannot_hide_a_statement(self):
+        unchanged = ["DO $$", "BEGIN", "  -- start", "  PERFORM 1;"]
+        for new in [[r"PERFORM E'\''; END; $$;", "SELECT '$$';"], ["END; $$;", "SELECT $$'$$;"]]:
+            new += self.HIDDEN
+            patch = "\n".join(["@@ -2,3 +2,%d @@ DO $$" % (3 + len(new))]
+                              + [" " + l for l in unchanged[1:]] + ["+" + l for l in new])
+            with self.subTest(new=new):
+                self.assertFlags([f("migrations/1.sql", "modified", patch)],
+                                 {("migrations/1.sql", "head"): "\n".join(unchanged + new)}, "migration does")
+
+    def test_comments_and_literals_in_sql_files_are_ignored(self):
+        self.assertEqual(ev([f("migrations/1.sql", patch=added(
+            "CREATE FUNCTION f() RETURNS text AS $f$ BEGIN",
+            "-- don't grant",
+            "RETURN 'a grant'; END $f$ LANGUAGE plpgsql;",
+            "-- grant",
+            "SELECT 'grant -- x';"))]), [])
+
+    def test_unchanged_lines_of_a_sql_migration_are_not_judged(self):
+        self.assertEqual(ev([f("migrations/1.sql", "modified", "@@ -1 +1,2 @@\n GRANT a TO b;\n+SELECT 1;")],
+                            {("migrations/1.sql", "head"): "GRANT a TO b;\nSELECT 1;\n"}), [])
+
+    def test_a_modified_sql_migration_that_cannot_be_read_fails_closed(self):
+        self.assertFlags([f("migrations/1.sql", "modified", "@@ -1 +1,2 @@\n SELECT 1;\n+SELECT 2;")],
+                         needle="no such file at the PR's head")
+
 
 class CodePatterns(unittest.TestCase):
     def test_the_first_matching_pattern_names_its_first_matching_line(self):
